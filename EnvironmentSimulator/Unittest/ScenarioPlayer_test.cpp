@@ -371,7 +371,9 @@ TEST(RoadGeomTest, PerpendicularOutlineExtrusion)
                 ASSERT_NE(group, nullptr);
                 auto* geode = group->getChild(0)->asGeode();
                 ASSERT_NE(geode, nullptr);
-                auto* geometry = geode->getDrawable(0)->asGeometry();
+                auto* drawable = geode->getDrawable(0);
+                ASSERT_NE(drawable, nullptr);
+                auto* geometry = drawable->asGeometry();
                 ASSERT_NE(geometry, nullptr);
                 auto* vertices = dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray());
                 ASSERT_NE(vertices, nullptr);
