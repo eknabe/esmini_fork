@@ -395,6 +395,121 @@ class TestSuite(unittest.TestCase):
         self.assertTrue(re.search('^13.000, 1, Ego_ghost, 11.305, 359.873, -0.645, 1.549, 0.002, 0.000, 6.000, -0.000, 0.420', csv, re.MULTILINE))
         self.assertTrue(re.search('^13.500, 0, Ego, 11.002, 345.614, -0.617, 1.551, 0.002, 0.000, 10.000, -0.000, 0.133', csv, re.MULTILINE))
 
+    def test_follow_ghost_overrides(self):
+        with open(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc')) as scenario_file:
+            scenario = scenario_file.read().replace('../../../resources/', '../resources/')
+        for mode in ('time', 'position'):
+            for override in ('steering', 'throttle', 'brake'):
+                with self.subTest(mode=mode, override=override):
+                    values = {'follow_mode': mode}
+                    for domain in ('steering', 'throttle', 'brake'):
+                        values[domain + '_active'] = str(domain == override).lower()
+                    variant = scenario
+                    for name, value in values.items():
+                        variant = re.sub(r'(name="' + name + r'" parameterType="\w+" value=")[^"]*', r'\g<1>' + value, variant)
+                    log, _, _, _ = run_scenario(None, COMMON_ESMINI_ARGS, variant)
+                    self.assertIn('OverrideAction runningState -> endTransition -> completeState', log)
+                    self.assertIn('ReleaseAction runningState -> endTransition -> completeState', log)
+                    csv = generate_csv()
+                    samples = {}
+                    for line in csv.splitlines():
+                        fields = [field.strip() for field in line.split(',')]
+                        if len(fields) >= 12 and fields[0] in ('1.500', '3.500', '5.500'):
+                            samples[(fields[0], fields[2])] = [float(value) for value in fields[3:]]
+                    before = samples[('1.500', 'Ego')]
+                    during = samples[('3.500', 'Ego')]
+                    # Ghost restart re-records the trail; the archived ghost retains the original scenario path.
+                    ghost = samples.get(('3.500', 'Ego_ghost_-1'), samples[('3.500', 'Ego_ghost')])
+                    after = samples[('5.500', 'Ego')]
+                    restarted_ghost = samples[('5.500', 'Ego_ghost')]
+                    self.assertAlmostEqual(before[6], 10.0, places=3)
+                    self.assertAlmostEqual(ghost[6], 10.0, places=3)
+                    self.assertAlmostEqual(after[6], restarted_ghost[6], places=2)
+                    self.assertIn('Trigging ghost restart on OverrideControllerAction', log)
+                    if override == 'steering':
+                        self.assertAlmostEqual(during[7], 0.1, places=3)
+                        self.assertGreater(during[1] - ghost[1], 1.0)
+                        self.assertAlmostEqual(during[6], 10.0, places=3)
+                        self.assertGreater(abs(after[7] - 0.1), 0.01)
+                    else:
+                        self.assertAlmostEqual(during[1], ghost[1], places=3)
+                        self.assertAlmostEqual(during[7], 0.0, places=3)
+                        if override == 'throttle':
+                            self.assertGreater(during[6], 16.0)
+                        else:
+                            self.assertAlmostEqual(during[6], 0.0, places=3)
+
+    def test_follow_ghost_steering_rate(self):
+        with open(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc')) as scenario_file:
+            scenario = scenario_file.read().replace('../../../resources/', '../resources/')
+        scenario = scenario.replace('SimulationTimeCondition value="4"', 'SimulationTimeCondition value="5"')
+        for mode in ('time', 'position'):
+            for direction in (-1, 1):
+                with self.subTest(mode=mode, direction=direction):
+                    variant = scenario.replace('name="follow_mode" parameterType="string" value="position"',
+                                               'name="follow_mode" parameterType="string" value="' + mode + '"')
+                    variant = variant.replace('<SteeringWheel active="$steering_active" value="0.1"/>',
+                                              '<SteeringWheel active="$steering_active" value="{}" maxRate="0.05" maxTorque="0"/>'.format(direction * 0.1))
+                    run_scenario(None, COMMON_ESMINI_ARGS, variant)
+                    csv = generate_csv()
+                    for timestamp, angle in (('2.000', 0.0), ('2.500', 0.025), ('3.000', 0.05),
+                                             ('3.500', 0.075), ('4.000', 0.1), ('4.500', 0.1)):
+                        sample = re.search(r'^' + re.escape(timestamp) + r', 0, Ego, (.*)$', csv, re.MULTILINE)
+                        self.assertIsNotNone(sample)
+                        fields = [float(value) for value in sample.group(1).split(',')]
+                        self.assertAlmostEqual(fields[7], direction * angle, places=3)
+                        self.assertAlmostEqual(fields[6], 10.0, places=3)
+
+    def test_follow_ghost_pedal_rates(self):
+        with open(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc')) as scenario_file:
+            scenario = scenario_file.read().replace('../../../resources/', '../resources/')
+        expected_speeds = {
+            'throttle': (10.0, 10.75, 12.75, 15.25),
+            'brake': (10.0, 8.5, 4.5, 0.0),
+            'both': (10.0, 10.0, 10.0, 9.25),
+        }
+        for mode in ('time', 'position'):
+            for override, speeds in expected_speeds.items():
+                with self.subTest(mode=mode, override=override):
+                    values = {'follow_mode': mode, 'steering_active': 'false',
+                              'throttle_active': str(override in ('throttle', 'both')).lower(),
+                              'brake_active': str(override in ('brake', 'both')).lower()}
+                    variant = scenario
+                    for name, value in values.items():
+                        variant = re.sub(r'(name="' + name + r'" parameterType="\w+" value=")[^"]*', r'\g<1>' + value, variant)
+                    variant = variant.replace('<Throttle active="$throttle_active" value="0.5"/>',
+                                              '<Throttle active="$throttle_active" value="0.5" maxRate="0.5"/>')
+                    variant = variant.replace('<BrakePercent value="0.5"/>',
+                                              '<BrakePercent value="0.5" maxRate="{}"/>'.format(0.25 if override == 'both' else 0.5))
+                    run_scenario(None, COMMON_ESMINI_ARGS, variant)
+                    csv = generate_csv()
+                    for timestamp, speed in zip(('2.000', '2.500', '3.000', '3.500'), speeds):
+                        sample = re.search(r'^' + re.escape(timestamp) + r', 0, Ego, (.*)$', csv, re.MULTILINE)
+                        self.assertIsNotNone(sample)
+                        fields = [float(value) for value in sample.group(1).split(',')]
+                        self.assertAlmostEqual(fields[6], speed, places=3)
+                        self.assertAlmostEqual(fields[7], 0.0, places=3)
+                        self.assertAlmostEqual(fields[1], -1.535, places=3)
+
+    def test_follow_ghost_override_inactive_longitudinal(self):
+        with open(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc')) as scenario_file:
+            scenario = scenario_file.read().replace('../../../resources/', '../resources/')
+        scenario = scenario.replace('longitudinal="true"', 'longitudinal="false"')
+        scenario = scenario.replace('name="throttle_active" parameterType="boolean" value="false"',
+                                    'name="throttle_active" parameterType="boolean" value="true"')
+        scenario = scenario.replace('name="brake_active" parameterType="boolean" value="false"',
+                                    'name="brake_active" parameterType="boolean" value="true"')
+        scenario = scenario.replace('BrakePercent', 'BrakeForce')
+        log, _, _, _ = run_scenario(None, COMMON_ESMINI_ARGS, scenario)
+        self.assertNotIn('FollowGhost only supports BrakePercent overrides', log)
+        csv = generate_csv()
+        sample = re.search(r'^3.000, 0, Ego, (.*)$', csv, re.MULTILINE)
+        self.assertIsNotNone(sample)
+        fields = [float(value) for value in sample.group(1).split(',')]
+        self.assertAlmostEqual(fields[6], 10.0, places=3)
+        self.assertAlmostEqual(fields[7], 0.1, places=3)
+        self.assertGreater(fields[1], -1.0)
+
     def test_heading_trig(self):
         log, _, _, _ = run_scenario(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/traj-heading-trig.xosc'), COMMON_ESMINI_ARGS)
 
@@ -877,18 +992,19 @@ class TestSuite(unittest.TestCase):
         csv = generate_csv()
         self.assertTrue(re.search('^-2.000, 0, Ego, 50.000, -1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.000, 0.000', csv, re.MULTILINE))
         self.assertTrue(re.search('^-2.000, 1, Ego_ghost, 50.000, -1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.000, 0.000', csv, re.MULTILINE))
-        self.assertTrue(re.search('^2.700, 0, Ego, 77.000, -1.481, 0.000, 0.026, 0.000, 0.000, 10.000, 0.026, 1.745', csv, re.MULTILINE))
-        self.assertTrue(re.search('^2.700, 1, Ego_ghost, 96.863, 0.250, 0.000, 6.213, 0.000, 0.000, 10.000, -0.067, 0.076', csv, re.MULTILINE))
+        # Steering overrides now change Ego's path and therefore the restarted ghost's trail.
+        self.assertTrue(re.search('^2.700, 0, Ego, 69.845, 9.430, 0.000, 1.728, 0.000, 0.000, 10.000, 0.500, 1.745', csv, re.MULTILINE))
+        self.assertTrue(re.search('^2.700, 1, Ego_ghost, 53.985, 14.727, 0.000, 3.837, 0.000, 0.000, 10.000, 0.629, 0.076', csv, re.MULTILINE))
         self.assertTrue(re.search('^2.700, -1, Ego_ghost_-1, 96.726, 1.242, 0.000, 0.171, 0.000, 0.000, 10.000, -0.074, 2.339', csv, re.MULTILINE))
-        self.assertTrue(re.search('^4.200, 0, Ego, 91.879, 0.283, 0.000, 0.162, 0.000, 0.000, 10.000, -0.014, 0.619', csv, re.MULTILINE))
-        self.assertTrue(re.search('^4.200, 1, Ego_ghost, 111.747, -1.523, 0.000, 6.235, 0.000, 0.000, 10.000, 0.067, 5.234', csv, re.MULTILINE))
+        self.assertTrue(re.search('^4.200, 0, Ego, 58.586, 16.729, 0.000, 3.349, 0.000, 0.000, 10.000, 0.500, 0.619', csv, re.MULTILINE))
+        self.assertTrue(re.search('^4.200, 1, Ego_ghost, 50.164, -1.535, 0.000, 3.142, 0.000, 0.000, 10.000, -0.929, 5.234', csv, re.MULTILINE))
         self.assertTrue(re.search('^4.200, -1, Ego_ghost_-1, 111.706, 1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.000, 1.214', csv, re.MULTILINE))
-        self.assertTrue(re.search('^4.300, 0, Ego, 92.867, 0.439, 0.000, 0.155, 0.000, 0.000, 10.000, -0.021, 3.477', csv, re.MULTILINE))
-        self.assertTrue(re.search('^4.300, 1, Ego_ghost, 112.746, -1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.142, 1.808', csv, re.MULTILINE))
-        self.assertTrue(re.search('^5.000, 0, Ego, 99.849, 0.381, 0.000, 6.176, 0.000, 0.000, 10.000, -0.062, 4.627', csv, re.MULTILINE))
-        self.assertTrue(re.search('^5.000, 1, Ego_ghost, 119.746, -1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.000, 2.958', csv, re.MULTILINE))
-        self.assertTrue(re.search('^8.100, 0, Ego, 130.740, -1.605, 0.000, 0.004, 0.000, 0.000, 10.000, 0.002, 5.234', csv, re.MULTILINE))
-        self.assertTrue(re.search('^8.100, 1, Ego_ghost, 150.746, -1.535, 0.000, 0.000, 0.000, 0.000, 10.000, 0.000, 3.565', csv, re.MULTILINE))
+        self.assertTrue(re.search('^4.300, 0, Ego, 57.627, 16.444, 0.000, 3.457, 0.000, 0.000, 10.000, 0.500, 3.477', csv, re.MULTILINE))
+        self.assertTrue(re.search('^4.300, 1, Ego_ghost, 49.164, -1.535, 0.000, 3.142, 0.000, 0.000, 10.000, 0.000, 1.808', csv, re.MULTILINE))
+        self.assertTrue(re.search('^5.000, 0, Ego, 51.856, 12.611, 0.000, 3.962, 0.000, 0.000, 10.000, 0.212, 4.627', csv, re.MULTILINE))
+        self.assertTrue(re.search('^5.000, 1, Ego_ghost, 42.164, -1.535, 0.000, 3.142, 0.000, 0.000, 10.000, 0.000, 2.958', csv, re.MULTILINE))
+        self.assertTrue(re.search('^8.100, 0, Ego, 25.761, -1.437, 0.000, 3.205, 0.000, 0.000, 10.000, -0.038, 5.234', csv, re.MULTILINE))
+        self.assertTrue(re.search('^8.100, 1, Ego_ghost, 11.164, -1.535, 0.000, 3.142, 0.000, 0.000, 10.000, 0.000, 3.565', csv, re.MULTILINE))
 
     def test_maneuver_groups_x_3(self):
         log, _, _, _ = run_scenario(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/maneuver_groups_x_3.xosc'), COMMON_ESMINI_ARGS)
