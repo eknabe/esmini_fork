@@ -205,7 +205,9 @@ void Event::Start(double simTime)
     for (size_t i = 0; i < action_.size(); i++)
     {
         // Terminate any ongoing action on same object and domain
-        if (action_[i]->GetBaseType() == OSCAction::BaseType::PRIVATE)
+        if (action_[i]->GetBaseType() == OSCAction::BaseType::PRIVATE && action_[i]->action_type_ != OSCAction::ActionType::OVERRIDE_CONTROLLER &&
+            !(action_[i]->action_type_ == OSCAction::ActionType::TELEPORT && static_cast<OSCPrivateAction*>(action_[i])->object_ != nullptr &&
+              static_cast<OSCPrivateAction*>(action_[i])->object_->HasActiveOverride()))
         {
             OSCPrivateAction* pa  = static_cast<OSCPrivateAction*>(action_[i]);
             Object*           obj = pa->object_;

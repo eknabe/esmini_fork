@@ -395,6 +395,27 @@ class TestSuite(unittest.TestCase):
         self.assertTrue(re.search('^13.000, 1, Ego_ghost, 11.305, 359.873, -0.645, 1.549, 0.002, 0.000, 6.000, -0.000, 0.420', csv, re.MULTILINE))
         self.assertTrue(re.search('^13.500, 0, Ego, 11.002, 345.614, -0.617, 1.551, 0.002, 0.000, 10.000, -0.000, 0.133', csv, re.MULTILINE))
 
+    def test_default_controller_override(self):
+        log, _, _, _ = run_scenario(
+            os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/default_controller_override.xosc'),
+            COMMON_ESMINI_ARGS)
+        for action in ('AccelerateAction', 'IgnoredTeleportAction', 'SteerAction', 'BrakeAction', 'ReleaseAction'):
+            self.assertIn(action + ' runningState -> endTransition -> completeState', log)
+        samples = {}
+        for line in generate_csv().splitlines():
+            fields = line.split(',')
+            if len(fields) > 9 and fields[1].strip() == '0':
+                try:
+                    samples[round(float(fields[0]), 1)] = (float(fields[3]), float(fields[4]), float(fields[9]))
+                except ValueError:
+                    pass
+        self.assertAlmostEqual(samples[0.5][2], 0.0, places=2)
+        self.assertLess(samples[1.2][0], 200.0)
+        self.assertGreater(samples[2.5][2], samples[1.5][2])
+        self.assertGreater(samples[2.9][1], samples[2.0][1])
+        self.assertLess(samples[3.9][2], samples[3.0][2])
+        self.assertAlmostEqual(samples[4.5][2], samples[4.9][2], places=2)
+
     def test_follow_ghost_override_demo(self):
         log, _, _, _ = run_scenario(
             os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override_demo.xosc'),
@@ -2523,7 +2544,7 @@ class TestSuite(unittest.TestCase):
 
         # Check some scenario events
         self.assertTrue(re.search('^.0.000.* FollowPolyLineTrajectoryAction initState -> startTransition -> runningState', log, re.MULTILINE)  is not None)
-        self.assertTrue(re.search('^.28.100.* Stopping Init Target LateralAction on conflicting Longitudinal domain\\(s\\)', log, re.MULTILINE)  is not None)
+        self.assertTrue(re.search('^.28.100.* Stopping Init Target LateralAction on conflicting Lateral domain\\(s\\)', log, re.MULTILINE)  is not None)
         self.assertTrue(re.search('^.32.000.* FollowNurbsTrajectoryAction initState -> startTransition -> runningState', log, re.MULTILINE)  is not None)
         self.assertTrue(re.search('^.65.100.* storyBoard runningState -> stopTransition -> completeState', log, re.MULTILINE)  is not None)
         self.assertTrue(re.search('^.*Closing', log, re.MULTILINE)  is not None)

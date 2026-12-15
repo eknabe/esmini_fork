@@ -52,6 +52,14 @@ esmini catalog framework supports controllers as well, so controllers can be def
 
 Controllers are completely handled in the OpenSCENARIO file. With one exception: esmini provides the --disable-controllers option which totally ignore any controllers, just performing the scenario with DefaultControllers, which can be handy when previewing and debugging scenarios.
 
+For vehicles without an active controller in the affected domain, the default controller also applies `OverrideControllerValueAction` throttle, `BrakePercent` and steering overrides. Throttle and brake scale the vehicle's maximum acceleration and deceleration; speed is limited to the forward range. Steering uses the simple vehicle model, interpreting steering wheel angle directly as road wheel angle, limited to +/-60 degrees. `maxRate` limits changes in radians/s or normalized pedal units/s. `BrakeForce`, steering torque, gear, clutch and parking brake are not modeled.
+
+As an esmini extension, steering overrides pause conflicting default-controller lateral motion actions, and throttle or brake overrides pause conflicting longitudinal motion actions. Actions started while overridden are deferred until release. Interrupted lane changes and lane-offset actions restart from the current position when steering is released. A trajectory action controlling both domains is paused if either domain is overridden. Normal event priority can still terminate an action. Overrides do not change how an active user-defined controller handles its domains.
+
+An active override of any controller value causes `TeleportAction` to be ignored and completed, rather than applied later. Longitudinal overrides retain road following when steering is not overridden. When a default-controller steering override is released, the heading is aligned to the closest of the two road-reference directions, without changing position. Steering uses bicycle-model motion only when neither motion domain is controlled by an explicit controller.
+
+The esminiLib `SE_SetOverrideControllerValue` API sets or releases individual throttle, brake-percent and steering values in the same state read by `SE_GetOverrideActionStatus` and scenario override actions. The last update to each input wins. Unlike a scenario action, releasing an override through this API does not trigger a FollowGhost ghost restart.
+
 In terms of OpenSCENARIO a controller is assigned to an entity (object) in any of two ways:
 
 . As part of the Entities section and ScenarioObject definition, using the ObjectController element.

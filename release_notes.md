@@ -2,6 +2,9 @@
 
 ### Upcoming
 
+- Apply steering, throttle and BrakePercent overrides to the default vehicle controller, including rate limits, and add an esminiLib setter for these inputs.
+  - Overrides pause conflicting default-controller motion actions, and any active override suppresses teleports.
+  - Releasing default-controller steering aligns the vehicle heading with the nearest road-reference direction.
 - Visualize steering, throttle and BrakePercent overrides in the FollowGhost controller.
   - Overrides replace trail following only in the corresponding active control domain.
   - Steering uses the simple vehicle model's road wheel angle directly; throttle/brake scale its acceleration/deceleration, without reversing.

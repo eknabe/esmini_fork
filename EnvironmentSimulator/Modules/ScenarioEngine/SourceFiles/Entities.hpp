@@ -13,6 +13,7 @@
 #pragma once
 
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 #include "RoadManager.hpp"
@@ -20,6 +21,7 @@
 #include "OSCBoundingBox.hpp"
 #include "OSCProperties.hpp"
 #include "Controller.hpp"
+#include "vehicle.hpp"
 #include <algorithm>
 
 namespace scenarioengine
@@ -227,6 +229,11 @@ namespace scenarioengine
 
         // Allocate vector for all possible override status
         OverrideActionStatus overrideActionList[OverrideType::OVERRIDE_NR_TYPES];
+
+        bool HasActiveOverride() const
+        {
+            return std::any_of(std::begin(overrideActionList), std::end(overrideActionList), [](const auto& status) { return status.active; });
+        }
 
         static std::string OverrideType2Str(OverrideType type)
         {
@@ -899,6 +906,21 @@ namespace scenarioengine
         Vehicle(const Vehicle& v);
         Vehicle& operator=(const Vehicle& v);
         ~Vehicle();
+
+        vehicle::Vehicle override_vehicle_;
+        double           override_throttle_         = 0.0;
+        double           override_brake_            = 0.0;
+        bool             override_steering_applied_ = false;
+
+        void AlignReleasedOverrideSteering()
+        {
+            if (override_steering_applied_ && !overrideActionList[Object::OVERRIDE_STEERING_WHEEL].active)
+            {
+                pos_.SetHeadingRelativeRoadDirection(0.0);
+                dirty_.SetBits(Object::DirtyBit::LATERAL);
+                override_steering_applied_ = false;
+            }
+        }
 
         void SetCategory(std::string category)
         {

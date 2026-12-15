@@ -12,6 +12,7 @@
 
 #include <string>
 #include <clocale>
+#include <cmath>
 #include <optional>
 
 #include "CommonMini.hpp"
@@ -1694,6 +1695,33 @@ extern "C"
         }
 
         return copyOverrideActionListfromScenarioEngine(list, obj);
+    }
+
+    SE_DLL_API int SE_SetOverrideControllerValue(int object_id, SE_OverrideControllerValueType type, bool active, double value, double max_rate)
+    {
+        Object *obj = nullptr;
+        if (getObjectById(object_id, obj) == -1 || obj->type_ != Object::Type::VEHICLE ||
+            (type != SE_OVERRIDE_THROTTLE && type != SE_OVERRIDE_BRAKE && type != SE_OVERRIDE_STEERING_WHEEL) || !std::isfinite(value) ||
+            !std::isfinite(max_rate) || (max_rate < 0.0 && max_rate != -1.0))
+        {
+            return -1;
+        }
+        const double limit = type == SE_OVERRIDE_STEERING_WHEEL ? 2.0 * M_PI : 1.0;
+        if (value > limit || value < (type == SE_OVERRIDE_STEERING_WHEEL ? -limit : 0.0))
+        {
+            return -1;
+        }
+        auto &status      = obj->overrideActionList[static_cast<int>(type)];
+        status.active     = active;
+        status.value      = value;
+        status.maxRate    = max_rate;
+        status.maxTorque  = -1.0;
+        status.value_type = 0;
+        if (type == SE_OVERRIDE_STEERING_WHEEL)
+        {
+            static_cast<scenarioengine::Vehicle *>(obj)->AlignReleasedOverrideSteering();
+        }
+        return 0;
     }
 
     SE_DLL_API const char *SE_GetObjectTypeName(int object_id)

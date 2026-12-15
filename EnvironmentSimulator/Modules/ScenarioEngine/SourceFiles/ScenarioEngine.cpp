@@ -27,6 +27,15 @@ using namespace scenarioengine;
 
 static CallBack paramDeclCallback = {0, 0};
 
+static void AlignReleasedDefaultSteering(Object* obj)
+{
+    if (obj->type_ != Object::Type::VEHICLE)
+    {
+        return;
+    }
+    static_cast<Vehicle*>(obj)->AlignReleasedOverrideSteering();
+}
+
 namespace scenarioengine
 {
     void RegisterParameterDeclarationCallback(ParamDeclCallbackFunc func, void* data)
@@ -190,6 +199,14 @@ int ScenarioEngine::step(double deltaSimTime)
         trueTime_ = simulationTime_;
     }
 
+    for (Object* obj : entities_.object_)
+    {
+        if (obj->IsGhost() || SE_Env::Inst().GetGhostMode() != GhostMode::RESTARTING)
+        {
+            AlignReleasedDefaultSteering(obj);
+        }
+    }
+
     storyBoard.Step(simulationTime_, deltaSimTime);
 
     // Step any externally injected actions
@@ -212,11 +229,32 @@ int ScenarioEngine::step(double deltaSimTime)
     {
         Object* obj = entities_.object_[i];
 
+        if (obj->IsGhost() || SE_Env::Inst().GetGhostMode() != GhostMode::RESTARTING)
+        {
+            AlignReleasedDefaultSteering(obj);
+        }
+
+        if (obj->type_ == Object::Type::VEHICLE)
+        {
+            Vehicle* vehicle = static_cast<Vehicle*>(obj);
+            if (!obj->overrideActionList[Object::OVERRIDE_THROTTLE].active)
+            {
+                vehicle->override_throttle_ = 0.0;
+            }
+            if (!obj->overrideActionList[Object::OVERRIDE_BRAKE].active)
+            {
+                vehicle->override_brake_ = 0.0;
+            }
+        }
+
         // Do not move objects when speed is zero,
         // and only ghosts allowed to execute during ghost restart
-        if (!(obj->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE,
-                                             static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT_AND_LONG))) &&
-            fabs(obj->speed_) > SMALL_NUMBER &&
+        const bool has_vehicle_override = obj->type_ == Object::Type::VEHICLE && (obj->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].active ||
+                                                                                  obj->overrideActionList[Object::OVERRIDE_THROTTLE].active ||
+                                                                                  obj->overrideActionList[Object::OVERRIDE_BRAKE].active);
+        if ((has_vehicle_override || (!(obj->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE,
+                                                                       static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT_AND_LONG))) &&
+                                      fabs(obj->speed_) > SMALL_NUMBER)) &&
             // Skip update for non ghost objects during ghost restart
             !(!obj->IsGhost() && SE_Env::Inst().GetGhostMode() == GhostMode::RESTARTING) && !obj->TowVehicle())  // update trailers later
         {
@@ -627,7 +665,66 @@ int ScenarioEngine::defaultController(Object* obj, double dt)
 {
     int retval = 0;
 
-    if (!obj->dirty_.Check(Object::DirtyBit::LONGITUDINAL))  // No action has updated longitudinal dimension
+    if (obj->type_ == Object::Type::VEHICLE)
+    {
+        Vehicle*    vehicle        = static_cast<Vehicle*>(obj);
+        const auto& steering       = obj->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
+        const auto& throttle       = obj->overrideActionList[Object::OVERRIDE_THROTTLE];
+        const auto& brake          = obj->overrideActionList[Object::OVERRIDE_BRAKE];
+        const bool  long_available = !obj->IsControllerActiveOnAnyOfDomains(static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LONG));
+        const bool  lat_available  = !obj->IsControllerActiveOnAnyOfDomains(static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT));
+        const bool  brake_percent  = brake.value_type == static_cast<int>(Object::OverrideBrakeType::Percent);
+        const auto  apply_rate     = [dt](double current, double target, double rate)
+        { return rate >= 0.0 ? current + CLAMP(target - current, -rate * dt, rate * dt) : target; };
+
+        if (!long_available || !throttle.active)
+        {
+            vehicle->override_throttle_ = 0.0;
+        }
+        if (!long_available || !brake.active || !brake_percent)
+        {
+            vehicle->override_brake_ = 0.0;
+        }
+        if (long_available && brake.active && !brake_percent)
+        {
+            LOG_WARN_ONCE("Default controller only supports BrakePercent overrides, ignoring BrakeForce");
+        }
+
+        if (long_available && (throttle.active || (brake.active && brake_percent)))
+        {
+            if (throttle.active)
+            {
+                vehicle->override_throttle_ = apply_rate(vehicle->override_throttle_, CLAMP(throttle.value, 0.0, 1.0), throttle.maxRate);
+            }
+            if (brake.active && brake_percent)
+            {
+                vehicle->override_brake_ = apply_rate(vehicle->override_brake_, CLAMP(brake.value, 0.0, 1.0), brake.maxRate);
+            }
+            const double acc = vehicle->override_throttle_ * obj->GetMaxAcceleration() - vehicle->override_brake_ * obj->GetMaxDeceleration();
+            obj->SetSpeed(CLAMP(obj->GetSpeed() + acc * dt, 0.0, obj->GetMaxSpeed()));
+        }
+
+        if (steering.active && lat_available && long_available && !obj->dirty_.Check(Object::DirtyBit::LATERAL | Object::DirtyBit::LONGITUDINAL))
+        {
+            vehicle::Vehicle& model = vehicle->override_vehicle_;
+            model.SetPos(obj->pos_.GetX(), obj->pos_.GetY(), obj->pos_.GetZ(), obj->pos_.GetH());
+            const double length = obj->boundingbox_.dimensions_.length_;
+            model.SetLength(length > SMALL_NUMBER ? length : 5.0);
+            model.SetSpeed(obj->GetSpeed());
+            model.SetWheelAngle(apply_rate(obj->wheel_angle_, CLAMP(steering.value, -M_PI / 3.0, M_PI / 3.0), steering.maxRate));
+            model.SetWheelRotation(obj->wheel_rot_);
+            model.Update(dt);
+            obj->pos_.SetInertiaPos(model.posX_, model.posY_, model.heading_);
+            obj->wheel_angle_                   = model.wheelAngle_;
+            obj->wheel_rot_                     = model.wheelRotation_;
+            vehicle->override_steering_applied_ = true;
+            obj->dirty_.SetBits(Object::DirtyBit::LATERAL | Object::DirtyBit::LONGITUDINAL | Object::DirtyBit::SPEED | Object::DirtyBit::WHEEL_ANGLE |
+                                Object::DirtyBit::WHEEL_ROTATION);
+            return 0;
+        }
+    }
+
+    if (fabs(obj->speed_) > SMALL_NUMBER && !obj->dirty_.Check(Object::DirtyBit::LONGITUDINAL))  // No action has updated longitudinal dimension
     {
         if (!obj->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LONG)))
         {

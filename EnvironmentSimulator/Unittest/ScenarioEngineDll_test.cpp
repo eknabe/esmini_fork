@@ -17,6 +17,7 @@
 #include <vector>
 #include <stdexcept>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdio.h>
 #include <tuple>
@@ -4643,6 +4644,46 @@ TEST(TestGetAndSet, OverrideActionTest)
     EXPECT_EQ(list.throttle.active, false);
     EXPECT_DOUBLE_EQ(list.throttle.value, 0.1);
 
+    SE_Close();
+}
+
+TEST(TestGetAndSet, SetOverrideControllerValue)
+{
+    ASSERT_EQ(SE_Init("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc", 0, 0, 0, 0), 0);
+    ASSERT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_THROTTLE, true, 0.5, 1.0), 0);
+    ASSERT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_STEERING_WHEEL, true, 0.2, -1.0), 0);
+    SE_OverrideActionList list;
+    ASSERT_EQ(SE_GetOverrideActionStatus(0, &list), 0);
+    EXPECT_TRUE(list.throttle.active);
+    EXPECT_DOUBLE_EQ(list.throttle.value, 0.5);
+    EXPECT_DOUBLE_EQ(list.throttle.maxRate, 1.0);
+    EXPECT_TRUE(list.steeringWheel.active);
+    EXPECT_DOUBLE_EQ(list.steeringWheel.value, 0.2);
+    EXPECT_EQ(SE_SetOverrideControllerValue(-1, SE_OVERRIDE_THROTTLE, true, 0.5, -1.0), -1);
+    EXPECT_EQ(SE_SetOverrideControllerValue(0, static_cast<SE_OverrideControllerValueType>(3), true, 0.5, -1.0), -1);
+    EXPECT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_BRAKE, true, 1.1, -1.0), -1);
+    EXPECT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_THROTTLE, true, 0.5, -0.5), -1);
+    EXPECT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_THROTTLE, true, std::numeric_limits<double>::quiet_NaN(), -1.0), -1);
+    SE_ScenarioObjectState before, after;
+    ASSERT_EQ(SE_GetObjectState(0, &before), 0);
+    ASSERT_EQ(SE_StepDT(0.1), 0);
+    ASSERT_EQ(SE_GetObjectState(0, &after), 0);
+    EXPECT_GT(after.speed, before.speed);
+    EXPECT_GT(after.y, before.y);
+    ASSERT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_BRAKE, true, 0.8, -1.0), 0);
+    ASSERT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_THROTTLE, false, 0.0, -1.0), 0);
+    ASSERT_EQ(SE_GetOverrideActionStatus(0, &list), 0);
+    EXPECT_FALSE(list.throttle.active);
+    EXPECT_TRUE(list.brake.active);
+    EXPECT_EQ(list.brake.value_type, 0);
+    ASSERT_EQ(SE_SetOverrideControllerValue(0, SE_OVERRIDE_THROTTLE, true, 0.1, -1.0), 0);
+    for (int i = 0; i < 32; ++i)
+    {
+        ASSERT_EQ(SE_StepDT(0.1), 0);
+    }
+    ASSERT_EQ(SE_GetOverrideActionStatus(0, &list), 0);
+    EXPECT_DOUBLE_EQ(list.throttle.value, 0.5);
+    EXPECT_DOUBLE_EQ(list.throttle.maxRate, 0.4);
     SE_Close();
 }
 

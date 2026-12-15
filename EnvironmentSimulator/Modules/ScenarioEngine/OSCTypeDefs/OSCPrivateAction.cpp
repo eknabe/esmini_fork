@@ -22,6 +22,33 @@
 
 using namespace scenarioengine;
 
+bool OSCPrivateAction::IsMotionOverrideActive() const
+{
+    return object_ != nullptr && (domains_ & static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT_AND_LONG)) != 0 &&
+           object_->HasActiveOverride();
+}
+
+bool OSCPrivateAction::StartIfNotOverridden(double simTime)
+{
+    OSCAction::Start(simTime);
+    if (IsMotionOverrideActive())
+    {
+        OSCAction::End();
+        return false;
+    }
+    return true;
+}
+
+bool OSCPrivateAction::EndIfOverridden()
+{
+    if (IsMotionOverrideActive())
+    {
+        End();
+        return true;
+    }
+    return false;
+}
+
 // Equations used in TransitionDynamics
 // ------------------------------------
 // a = start value
@@ -334,7 +361,10 @@ void AssignRouteAction::ReplaceObjectRefs(Object* obj1, Object* obj2)
 
 void FollowTrajectoryAction::Start(double simTime)
 {
-    OSCAction::Start(simTime);
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
 
     // Check whether to ignore heading for trajectory motion direction. Prioritize option over object property.
     if (SE_Env::Inst().GetOptions().GetOptionSet("ignore_heading_for_traj_motion"))
@@ -492,6 +522,11 @@ void FollowTrajectoryAction::End()
 
 void FollowTrajectoryAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT)))
     {
         // lateral motion controlled elsewhere
@@ -862,7 +897,10 @@ void ActivateControllerAction::End()
 
 void LatLaneChangeAction::Start(double simTime)
 {
-    OSCAction::Start(simTime);
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
     int target_lane_id_ = 0;
 
     transition_.Reset();
@@ -921,6 +959,11 @@ void LatLaneChangeAction::Start(double simTime)
 
 void LatLaneChangeAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     double offset_agnostic = internal_pos_.GetOffset() * SIGN(internal_pos_.GetLaneId());
 
     if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT)))
@@ -1082,7 +1125,10 @@ void LatLaneChangeAction::ReplaceObjectRefs(Object* obj1, Object* obj2)
 
 void LatLaneOffsetAction::Start(double simTime)
 {
-    OSCAction::Start(simTime);
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
     transition_.Reset();
 
     if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT)))
@@ -1117,6 +1163,11 @@ void LatLaneOffsetAction::Start(double simTime)
 
 void LatLaneOffsetAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)simTime;
     (void)dt;
     double offset_agnostic;
@@ -1202,7 +1253,10 @@ double LongSpeedAction::TargetRelative::GetValue()
 
 void LongSpeedAction::Start(double simTime)
 {
-    OSCAction::Start(simTime);
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
     transition_.Reset();
     target_speed_reached_ = false;
 
@@ -1286,6 +1340,11 @@ void LongSpeedAction::Start(double simTime)
 
 void LongSpeedAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)simTime;
     (void)dt;
     double new_speed = 0;
@@ -1355,7 +1414,10 @@ void LongSpeedAction::Step(double simTime, double dt)
 
 void LongSpeedProfileAction::Start(double simTime)
 {
-    OSCAction::Start(simTime);
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
 
     if (entry_.size() == 0 || object_ == nullptr)
     {
@@ -1708,6 +1770,11 @@ void LongSpeedProfileAction::Start(double simTime)
 
 void LongSpeedProfileAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)dt;
 
     if (simTime < segment_.back().t + 10 && !(simTime > segment_.back().t and abs(speed_ - segment_.back().v) < SMALL_NUMBER))
@@ -1838,6 +1905,11 @@ void LongDistanceAction::Start(double simTime)
         return;
     }
 
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
+
     // Resolve displacement
     if (displacement_ == DisplacementType::ANY)
     {
@@ -1867,12 +1939,15 @@ void LongDistanceAction::Start(double simTime)
             displacement_ = DisplacementType::TRAILING;
         }
     }
-
-    OSCAction::Start(simTime);
 }
 
 void LongDistanceAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)simTime;
 
     if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LONG)))
@@ -2004,6 +2079,11 @@ void LatDistanceAction::Start(double simTime)
         return;
     }
 
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
+
     // Resolve displacement
     if (displacement_ == DisplacementType::ANY)
     {
@@ -2067,8 +2147,6 @@ void LatDistanceAction::Start(double simTime)
     {
         LOG_WARN("LatDistanceAction: Unsupported coordinate system {}", cs_);
     }
-
-    OSCAction::Start(simTime);
 }
 
 void LatDistanceAction::GetDesiredRoadPos(const double distance_error, roadmanager::Position& internal_pos)
@@ -2128,8 +2206,13 @@ void LatDistanceAction::GetDistanceError(roadmanager::Position& pos1, roadmanage
 
 void LatDistanceAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)simTime;
-    if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomains::DOMAIN_LAT)))
+    if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT)))
     {
         // lateral motion controlled elsewhere
         return;
@@ -2426,6 +2509,12 @@ void TeleportAction::Start(double simTime)
     OSCAction::Start(simTime);
     LOG_INFO("Starting teleport Action");
 
+    if (object_->HasActiveOverride())
+    {
+        OSCAction::End();
+        return;
+    }
+
     if (object_->IsControllerModeOnAnyOfDomains(ControlOperationMode::MODE_OVERRIDE,
                                                 static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LAT_AND_LONG)))
     {
@@ -2676,6 +2765,11 @@ void SynchronizeAction::SetSubMode(SynchSubmode submode, std::string msg)
 
 void SynchronizeAction::Start(double simTime)
 {
+    if (!StartIfNotOverridden(simTime))
+    {
+        return;
+    }
+
     target_position_master_.EvaluateRelation();
     target_position_.EvaluateRelation();
 
@@ -2693,8 +2787,6 @@ void SynchronizeAction::Start(double simTime)
         steadyState_.dist_ = diff.ds;
         steadyState_.type_ = SteadyStateType::STEADY_STATE_DIST;
     }
-
-    OSCAction::Start(simTime);
 
     if (object_->IsControllerModeOnDomains(ControlOperationMode::MODE_OVERRIDE, static_cast<unsigned int>(ControlDomainMasks::DOMAIN_MASK_LONG)))
     {
@@ -2723,6 +2815,11 @@ SynchronizeAction::~SynchronizeAction()
 
 void SynchronizeAction::Step(double simTime, double dt)
 {
+    if (EndIfOverridden())
+    {
+        return;
+    }
+
     (void)simTime;
     (void)dt;
     bool done                      = false;
@@ -3692,6 +3789,10 @@ void OverrideControlAction::Start(double simTime)
             restart = true;  // only one restart needed
         }
         object_->overrideActionList[overrideActionList[i].type] = overrideActionList[i];
+        if (object_->type_ == Object::Type::VEHICLE && overrideActionList[i].type == Object::OVERRIDE_STEERING_WHEEL)
+        {
+            static_cast<Vehicle*>(object_)->AlignReleasedOverrideSteering();
+        }
     }
 
     OSCAction::End();

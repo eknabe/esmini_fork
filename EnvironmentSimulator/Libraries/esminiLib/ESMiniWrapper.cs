@@ -32,6 +32,13 @@ namespace ESMini
         public const int SE_PARAM_NAME_SIZE = 32;
     }
 
+    public enum SE_OverrideControllerValueType
+    {
+        SE_OVERRIDE_THROTTLE = 0,
+        SE_OVERRIDE_BRAKE = 1,
+        SE_OVERRIDE_STEERING_WHEEL = 4,
+    }
+
     /// <summary>
     /// Modes for interpret Z, Head, Pitch, Roll coordinate value as absolute or relative
     /// grouped as bitmask: 0000 =&gt; skip/use current, 0001=DEFAULT, 0011=ABS, 0111=REL
@@ -1466,6 +1473,19 @@ namespace ESMini
         /// <returns>0 if successful, -1 if not</returns>
         [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         public static extern int SE_GetOverrideActionStatus(int object_id, out SE_OverrideActionList list);
+
+        /// <summary>
+        /// Set one override value. Scenario actions and API calls update the same state;
+        /// the most recent update for each input wins.
+        /// </summary>
+        /// <param name="object_id">Id of a vehicle</param>
+        /// <param name="type">SE_OVERRIDE_THROTTLE, SE_OVERRIDE_BRAKE (percent), or SE_OVERRIDE_STEERING_WHEEL</param>
+        /// <param name="active">True to override, false to release</param>
+        /// <param name="value">Pedal fraction [0,1] or steering wheel angle [-2*pi,2*pi] radians</param>
+        /// <param name="max_rate">Maximum rate of change per second, or -1 for no limit</param>
+        /// <returns>0 if successful, -1 for invalid arguments or object</returns>
+        [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern int SE_SetOverrideControllerValue(int object_id, SE_OverrideControllerValueType type, [MarshalAs(UnmanagedType.I1)] bool active, double value, double max_rate);
 
         /// <summary>
         /// Get the type name of the specifed vehicle-, pedestrian- or misc object

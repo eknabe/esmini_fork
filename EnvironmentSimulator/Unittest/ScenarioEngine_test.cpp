@@ -2389,6 +2389,350 @@ TEST(ControllerTest, TestFollowReferenceController)
     delete se;
 }
 
+TEST(DefaultControllerOverrideTest, IndependentInputsAndRelease)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    ASSERT_EQ(engine.entities_.object_.size(), 1);
+    auto*        ego      = engine.entities_.object_[0];
+    auto&        throttle = ego->overrideActionList[Object::OVERRIDE_THROTTLE];
+    auto&        brake    = ego->overrideActionList[Object::OVERRIDE_BRAKE];
+    auto&        steering = ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
+    const double dt       = 0.1;
+
+    throttle.active          = true;
+    throttle.value           = 0.5;
+    throttle.maxRate         = 1.0;
+    const double start_speed = ego->GetSpeed();
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->GetSpeed(), start_speed + 0.1 * ego->GetMaxAcceleration() * dt, 1e-6);
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->GetSpeed(), start_speed + 0.3 * ego->GetMaxAcceleration() * dt, 1e-6);
+
+    steering.active      = true;
+    steering.value       = 0.2;
+    steering.maxRate     = 1.0;
+    const double start_y = ego->pos_.GetY();
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->wheel_angle_, 0.1, 1e-6);
+    EXPECT_GT(ego->pos_.GetY(), start_y);
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->wheel_angle_, 0.2, 1e-6);
+
+    throttle.active           = false;
+    brake.active              = true;
+    brake.value               = 0.5;
+    const double before_brake = ego->GetSpeed();
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->GetSpeed(), before_brake - 0.5 * ego->GetMaxDeceleration() * dt, 1e-6);
+
+    brake.active                = false;
+    steering.active             = false;
+    const double released_speed = ego->GetSpeed();
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->GetSpeed(), released_speed, 1e-6);
+    throttle.active = true;
+    scenario_step(&engine, dt);
+    EXPECT_NEAR(ego->GetSpeed(), released_speed + 0.1 * ego->GetMaxAcceleration() * dt, 1e-6);
+}
+
+TEST(DefaultControllerOverrideTest, AcceleratesFromStandstillAndStopsWithoutReversing)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego = engine.entities_.object_[0];
+    ego->SetSpeed(0.0);
+    scenario_step(&engine, 0.0);
+    auto& throttle  = ego->overrideActionList[Object::OVERRIDE_THROTTLE];
+    throttle.active = true;
+    throttle.value  = 1.0;
+    scenario_step(&engine, 0.1);
+    EXPECT_GT(ego->GetSpeed(), 0.0);
+
+    throttle.active = false;
+    auto& brake     = ego->overrideActionList[Object::OVERRIDE_BRAKE];
+    brake.active    = true;
+    brake.value     = 1.0;
+    for (int i = 0; i < 10; ++i)
+    {
+        scenario_step(&engine, 0.1);
+    }
+    EXPECT_DOUBLE_EQ(ego->GetSpeed(), 0.0);
+}
+
+TEST(DefaultControllerOverrideTest, ConflictingSpeedActionIsTerminated)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego                      = engine.entities_.object_[0];
+    auto* action                   = new LongSpeedAction(nullptr);
+    action->object_                = ego;
+    action->target_                = std::make_shared<LongSpeedAction::TargetAbsolute>();
+    action->target_->value_        = 15.0;
+    action->transition_.shape_     = OSCPrivateAction::DynamicsShape::LINEAR;
+    action->transition_.dimension_ = OSCPrivateAction::DynamicsDimension::TIME;
+    action->transition_.SetParamTargetVal(10.0);
+    engine.storyBoard.init_.private_action_.push_back(action);
+    action->Start(0.0);
+    scenario_step(&engine, 0.1);
+    const double progress = action->transition_.GetParamVal();
+
+    auto& throttle     = ego->overrideActionList[Object::OVERRIDE_THROTTLE];
+    throttle.active    = true;
+    throttle.value     = 0.5;
+    const double speed = ego->GetSpeed();
+    scenario_step(&engine, 0.1);
+    EXPECT_NEAR(ego->GetSpeed(), speed + 0.5 * ego->GetMaxAcceleration() * 0.1, 1e-6);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+    EXPECT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+
+    throttle.active = false;
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+}
+
+TEST(DefaultControllerOverrideTest, ConflictingActionStartedDuringOverrideIsTerminated)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego                   = engine.entities_.object_[0];
+    auto& steering              = ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
+    steering.active             = true;
+    steering.value              = 0.1;
+    auto* action                = new LatLaneChangeAction(nullptr);
+    action->object_             = ego;
+    auto* target                = new LatLaneChangeAction::TargetAbsolute();
+    target->value_              = ego->pos_.GetLaneId();
+    action->target_             = target;
+    action->target_lane_offset_ = 0.5;
+    action->transition_.shape_  = OSCPrivateAction::DynamicsShape::LINEAR;
+    action->transition_.SetParamTargetVal(5.0);
+    engine.storyBoard.init_.private_action_.push_back(action);
+    action->Start(0.0);
+    EXPECT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), 0.0);
+    EXPECT_NEAR(ego->wheel_angle_, 0.1, 1e-6);
+    EXPECT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    steering.active = false;
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), 0.0);
+}
+
+TEST(DefaultControllerOverrideTest, InterruptedLaneChangeIsTerminated)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego                   = engine.entities_.object_[0];
+    auto* action                = new LatLaneChangeAction(nullptr);
+    action->object_             = ego;
+    auto* target                = new LatLaneChangeAction::TargetAbsolute();
+    target->value_              = ego->pos_.GetLaneId();
+    action->target_             = target;
+    action->target_lane_offset_ = 0.5;
+    action->transition_.shape_  = OSCPrivateAction::DynamicsShape::LINEAR;
+    action->transition_.SetParamTargetVal(5.0);
+    engine.storyBoard.init_.private_action_.push_back(action);
+    action->Start(0.0);
+    scenario_step(&engine, 0.1);
+
+    auto& steering  = ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
+    steering.active = true;
+    steering.value  = 0.05;
+    scenario_step(&engine, 0.1);
+    EXPECT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    const double progress = action->transition_.GetParamVal();
+    steering.active       = false;
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+}
+
+TEST(DefaultControllerOverrideTest, TeleportsAreIgnoredDuringAnyOverride)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto*        ego       = engine.entities_.object_[0];
+    const double initial_x = ego->pos_.GetX();
+    for (auto type : {Object::OVERRIDE_STEERING_WHEEL, Object::OVERRIDE_THROTTLE, Object::OVERRIDE_BRAKE, Object::OVERRIDE_GEAR})
+    {
+        ego->overrideActionList[type].active = true;
+        TeleportAction action(nullptr);
+        action.object_ = ego;
+        action.position_.SetLanePos(1, -1, 200.0, 0.0);
+        action.Start(engine.getSimulationTime());
+        EXPECT_EQ(action.GetCurrentState(), StoryBoardElement::State::COMPLETE);
+        EXPECT_NEAR(ego->pos_.GetX(), initial_x, 1e-6);
+        ego->overrideActionList[type].active = false;
+    }
+    TeleportAction action(nullptr);
+    action.object_ = ego;
+    action.position_.SetLanePos(1, -1, 200.0, 0.0);
+    action.Start(engine.getSimulationTime());
+    EXPECT_NEAR(ego->pos_.GetX(), 200.0, 1e-6);
+}
+
+TEST(DefaultControllerOverrideTest, SteeringReleaseAlignsNearestRoadDirection)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego      = engine.entities_.object_[0];
+    auto& steering = ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
+    for (double heading : {0.7, M_PI - 0.7})
+    {
+        ego->pos_.SetHeadingRelative(heading);
+        steering.active = true;
+        steering.value  = 0.0;
+        scenario_step(&engine, 0.0);
+        steering.active = false;
+        scenario_step(&engine, 0.0);
+        EXPECT_NEAR(ego->pos_.GetHRelative(), heading < M_PI_2 ? 0.0 : M_PI, 1e-6);
+    }
+}
+
+TEST(DefaultControllerOverrideTest, ReleaseAlignmentDoesNotOverwriteSubsequentTeleport)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego = engine.entities_.object_[0];
+    ego->pos_.SetHeadingRelative(0.7);
+    ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].active = true;
+    scenario_step(&engine, 0.0);
+
+    OverrideControlAction release(nullptr);
+    release.object_ = ego;
+    Object::OverrideActionStatus status;
+    status.type   = Object::OVERRIDE_STEERING_WHEEL;
+    status.active = false;
+    release.AddOverrideStatus(status);
+    release.Start(engine.getSimulationTime());
+    EXPECT_NEAR(ego->pos_.GetHRelative(), 0.0, 1e-6);
+
+    TeleportAction teleport(nullptr);
+    teleport.object_ = ego;
+    teleport.position_.SetInertiaPos(200.0, -1.75, 0.6);
+    teleport.Start(engine.getSimulationTime());
+    scenario_step(&engine, 0.0);
+    EXPECT_NEAR(ego->pos_.GetH(), 0.6, 1e-6);
+}
+
+TEST(DefaultControllerOverrideTest, ScenarioOverrideTerminatesInitSpeedAction)
+{
+    pugi::xml_document doc;
+    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc"));
+    auto speed = doc.select_node("//Init/Actions/Private/PrivateAction/LongitudinalAction/SpeedAction").node();
+    ASSERT_TRUE(speed);
+    speed.child("SpeedActionDynamics").attribute("dynamicsShape").set_value("linear");
+    speed.child("SpeedActionDynamics").attribute("value").set_value(10.0);
+    speed.child("SpeedActionTarget").child("AbsoluteTargetSpeed").attribute("value").set_value(40.0);
+    ScenarioEngine engine(doc);
+    scenario_step(&engine, 0.0);
+    LongSpeedAction* action = nullptr;
+    for (auto* candidate : engine.storyBoard.init_.private_action_)
+    {
+        if (candidate->action_type_ == OSCAction::ActionType::LONG_SPEED)
+        {
+            action = static_cast<LongSpeedAction*>(candidate);
+        }
+    }
+    ASSERT_NE(action, nullptr);
+    while (engine.getSimulationTime() < 3.2 - SMALL_NUMBER)
+    {
+        scenario_step(&engine, 0.1);
+    }
+    auto* ego = engine.entities_.object_[0];
+    ASSERT_TRUE(ego->overrideActionList[Object::OVERRIDE_THROTTLE].active);
+    ASSERT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    const double progress = action->transition_.GetParamVal();
+    const double before   = ego->GetSpeed();
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+    EXPECT_GT(ego->GetSpeed(), before);
+    ego->overrideActionList[Object::OVERRIDE_THROTTLE].active = false;
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+}
+
+TEST(DefaultControllerOverrideTest, AnyMotionOverrideStopsOtherMotionDomain)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego                 = engine.entities_.object_[0];
+    auto* lane                = new LatLaneChangeAction(nullptr);
+    lane->object_             = ego;
+    auto* target              = new LatLaneChangeAction::TargetAbsolute();
+    target->value_            = ego->pos_.GetLaneId();
+    lane->target_             = target;
+    lane->target_lane_offset_ = 0.5;
+    lane->transition_.shape_  = OSCPrivateAction::DynamicsShape::LINEAR;
+    lane->transition_.SetParamTargetVal(5.0);
+    engine.storyBoard.init_.private_action_.push_back(lane);
+    lane->Start(0.0);
+    auto& throttle             = ego->overrideActionList[Object::OVERRIDE_THROTTLE];
+    throttle.active            = true;
+    throttle.value             = 0.5;
+    const double initial_speed = ego->GetSpeed();
+    scenario_step(&engine, 0.1);
+    EXPECT_EQ(lane->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_DOUBLE_EQ(lane->transition_.GetParamVal(), 0.0);
+    EXPECT_NEAR(ego->GetSpeed(), initial_speed + 0.5 * ego->GetMaxAcceleration() * 0.1, 1e-6);
+}
+
+TEST(DefaultControllerOverrideTest, LightStateActionRunsDuringMotionOverride)
+{
+    ScenarioEngine engine("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc");
+    scenario_step(&engine, 0.0);
+    auto* ego                                                 = engine.entities_.object_[0];
+    ego->overrideActionList[Object::OVERRIDE_THROTTLE].active = true;
+
+    LightStateAction action(nullptr);
+    action.object_ = ego;
+    action.SetVehicleLightType(Object::VehicleLightType::LOW_BEAM);
+    action.SetVehicleLightMode(Object::VehicleLightMode::ON);
+    action.Start(engine.getSimulationTime());
+
+    EXPECT_EQ(ego->vehLghtStsList[static_cast<size_t>(Object::VehicleLightType::LOW_BEAM)].mode, Object::VehicleLightMode::ON);
+}
+
+TEST(DefaultControllerOverrideTest, IgnoredScenarioTeleportDoesNotRestartTerminatedAction)
+{
+    pugi::xml_document doc;
+    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/override_action.xosc"));
+    auto speed = doc.select_node("//Init/Actions/Private/PrivateAction/LongitudinalAction/SpeedAction").node();
+    speed.child("SpeedActionDynamics").attribute("dynamicsShape").set_value("linear");
+    speed.child("SpeedActionDynamics").attribute("value").set_value(10.0);
+    speed.child("SpeedActionTarget").child("AbsoluteTargetSpeed").attribute("value").set_value(40.0);
+    auto private_action = doc.select_node("//Event[@name='SetOverrideEvent1']/Action/PrivateAction").node();
+    private_action.remove_child("ControllerAction");
+    auto lane                       = private_action.append_child("TeleportAction").append_child("Position").append_child("LanePosition");
+    lane.append_attribute("roadId") = "1";
+    lane.append_attribute("laneId") = "-1";
+    lane.append_attribute("s")      = "400";
+    lane.append_attribute("offset") = "0";
+    ScenarioEngine engine(doc);
+    scenario_step(&engine, 0.0);
+    auto* ego                                                 = engine.entities_.object_[0];
+    ego->overrideActionList[Object::OVERRIDE_THROTTLE].active = true;
+    LongSpeedAction* action                                   = nullptr;
+    for (auto* candidate : engine.storyBoard.init_.private_action_)
+    {
+        if (candidate->action_type_ == OSCAction::ActionType::LONG_SPEED)
+        {
+            action = static_cast<LongSpeedAction*>(candidate);
+        }
+    }
+    ASSERT_NE(action, nullptr);
+    while (engine.getSimulationTime() < 3.3 - SMALL_NUMBER)
+    {
+        scenario_step(&engine, 0.1);
+    }
+    EXPECT_LT(ego->pos_.GetX(), 200.0);
+    EXPECT_EQ(action->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    ego->overrideActionList[Object::OVERRIDE_THROTTLE].active = false;
+    const double progress                                     = action->transition_.GetParamVal();
+    scenario_step(&engine, 0.1);
+    EXPECT_DOUBLE_EQ(action->transition_.GetParamVal(), progress);
+}
+
 class FollowGhostOverrideTest : public ::testing::TestWithParam<const char*>
 {
 };

@@ -213,6 +213,13 @@ typedef struct
     SE_OverrideActionStatusGear     gear;           // Gear status
 } SE_OverrideActionList;
 
+typedef enum
+{
+    SE_OVERRIDE_THROTTLE       = 0,
+    SE_OVERRIDE_BRAKE          = 1,
+    SE_OVERRIDE_STEERING_WHEEL = 4
+} SE_OverrideControllerValueType;
+
 typedef struct
 {
     int         id;           // just an unique identifier of the sign
@@ -1202,6 +1209,18 @@ extern "C"
             @return 0 if successful, -1 if not
     */
     SE_DLL_API int SE_GetOverrideActionStatus(int object_id, SE_OverrideActionList *list);
+
+    /**
+            Set one override value. Scenario actions and API calls update the same state;
+            the most recent update for each input wins.
+            @param object_id Id of a vehicle
+            @param type SE_OVERRIDE_THROTTLE, SE_OVERRIDE_BRAKE (percent), or SE_OVERRIDE_STEERING_WHEEL
+            @param active True to override, false to release
+            @param value Pedal fraction [0,1] or steering wheel angle [-2*pi,2*pi] radians
+            @param max_rate Maximum rate of change per second, or -1 for no limit
+            @return 0 if successful, -1 for invalid arguments or object
+    */
+    SE_DLL_API int SE_SetOverrideControllerValue(int object_id, SE_OverrideControllerValueType type, bool active, double value, double max_rate);
 
     /**
             Get the type name of the specifed vehicle-, pedestrian- or misc object

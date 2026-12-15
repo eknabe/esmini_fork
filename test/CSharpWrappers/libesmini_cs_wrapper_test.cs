@@ -109,6 +109,14 @@ namespace ESMiniTest
 
             ASSERT(NEAR(ESMiniLib.SE_GetSimulationTime(), 0.0), "Initial simulation time is 0.0");
 
+            ASSERT(ESMiniLib.SE_SetOverrideControllerValue(0, SE_OverrideControllerValueType.SE_OVERRIDE_THROTTLE, true, 0.5, 1.0) == 0,
+                "Set throttle override");
+            SE_OverrideActionList overrides;
+            ASSERT(ESMiniLib.SE_GetOverrideActionStatus(0, out overrides) == 0 && overrides.throttle.active &&
+                NEAR(overrides.throttle.value, 0.5) && NEAR(overrides.throttle.maxRate, 1.0), "Read throttle override");
+            ASSERT(ESMiniLib.SE_SetOverrideControllerValue(0, SE_OverrideControllerValueType.SE_OVERRIDE_THROTTLE, false, 0.0, -1.0) == 0,
+                "Release throttle override");
+
             ESMiniLib.SE_StepDT(0.1);
             ASSERT(NEAR(ESMiniLib.SE_GetSimulationTime(), 0.1), "Simulation time is updated to 0.1");
 
