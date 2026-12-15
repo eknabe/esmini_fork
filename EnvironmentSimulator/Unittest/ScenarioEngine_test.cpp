@@ -2399,6 +2399,10 @@ TEST_P(FollowGhostOverrideTest, IndependentDomainsAndRelease)
     ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
     auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
     parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
+    for (const char* rate : {"steering_rate", "throttle_rate", "brake_rate"})
+    {
+        parameters.find_child_by_attribute("name", rate).attribute("value").set_value(-1.0);
+    }
 
     ScenarioEngine engine(doc);
     scenario_step(&engine, 0.0);
@@ -2487,8 +2491,13 @@ TEST_P(FollowGhostOverrideTest, InactiveDomains)
         ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
         auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
         parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
+        parameters.find_child_by_attribute("name", "steering_rate").attribute("value").set_value(-1.0);
         parameters.find_child_by_attribute("name", "throttle_active").attribute("value").set_value(lateral_active);
         parameters.find_child_by_attribute("name", "brake_active").attribute("value").set_value(lateral_active);
+        if (lateral_active)
+        {
+            doc.select_node("//OverrideControllerValueAction/Brake/BrakePercent").node().set_name("BrakeForce");
+        }
         auto activation = doc.child("OpenSCENARIO")
                               .child("Storyboard")
                               .child("Init")
@@ -2500,11 +2509,21 @@ TEST_P(FollowGhostOverrideTest, InactiveDomains)
         activation.attribute("lateral").set_value(lateral_active);
         activation.attribute("longitudinal").set_value(!lateral_active);
         ScenarioEngine engine(doc);
+        auto&          logger          = txtLogger;
+        const auto     buffer_capacity = logger.GetBufferCapacity();
+        logger.SetBufferCapacity(1024);
         scenario_step(&engine, 0.0);
         while (engine.getSimulationTime() < 3.0 - SMALL_NUMBER)
         {
             scenario_step(&engine, 0.1);
         }
+        bool brake_force_warning = false;
+        for (const auto& message : logger.GetBuffer())
+        {
+            brake_force_warning |= message.find("FollowGhost only supports BrakePercent overrides") != std::string::npos;
+        }
+        logger.SetBufferCapacity(buffer_capacity);
+        EXPECT_FALSE(brake_force_warning);
         auto* ego = engine.entities_.object_[0];
         EXPECT_NEAR(ego->GetSpeed(), 10.0, 1e-6);
         EXPECT_NEAR(ego->wheel_angle_, lateral_active ? 0.1 : 0.0, 1e-6);
@@ -2521,6 +2540,7 @@ TEST_P(FollowGhostOverrideTest, SteeringRate)
     ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
     auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
     parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
+    parameters.find_child_by_attribute("name", "steering_value").attribute("value").set_value(0.03);
     ScenarioEngine engine(doc);
     scenario_step(&engine, 0.0);
     while (engine.getSimulationTime() < 2.0 - SMALL_NUMBER)
@@ -2531,9 +2551,6 @@ TEST_P(FollowGhostOverrideTest, SteeringRate)
     auto& steering = ego->overrideActionList[Object::OVERRIDE_STEERING_WHEEL];
     ASSERT_TRUE(steering.active);
     EXPECT_NEAR(ego->wheel_angle_, 0.0, 1e-6);
-    steering.value     = 0.03;
-    steering.maxRate   = 0.05;
-    steering.maxTorque = 0.0;
     for (int step = 1; step <= 7; step++)
     {
         scenario_step(&engine, 0.1);
@@ -2575,6 +2592,9 @@ TEST_P(FollowGhostOverrideTest, PedalRates)
         auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
         parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
         parameters.find_child_by_attribute("name", "steering_active").attribute("value").set_value(false);
+        parameters.find_child_by_attribute("name", type == Object::OVERRIDE_THROTTLE ? "throttle_active" : "brake_active")
+            .attribute("value")
+            .set_value(true);
         ScenarioEngine engine(doc);
         scenario_step(&engine, 0.0);
         while (engine.getSimulationTime() < 2.0 - SMALL_NUMBER)
@@ -2593,11 +2613,7 @@ TEST_P(FollowGhostOverrideTest, PedalRates)
             EXPECT_NEAR(ego->wheel_angle_, 0.0, 1e-6);
         };
 
-        pedal.active  = true;
-        pedal.value   = 0.3;
-        pedal.maxRate = 0.0;
-        step_and_check(0.1, 0.0);
-        pedal.maxRate = 0.5;
+        ASSERT_TRUE(pedal.active);
         for (int step = 1; step <= 7; step++)
         {
             step_and_check(0.1, std::min(0.05 * step, 0.3));

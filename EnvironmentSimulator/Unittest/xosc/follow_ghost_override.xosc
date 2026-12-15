@@ -6,6 +6,10 @@
       <ParameterDeclaration name="steering_active" parameterType="boolean" value="true"/>
       <ParameterDeclaration name="throttle_active" parameterType="boolean" value="false"/>
       <ParameterDeclaration name="brake_active" parameterType="boolean" value="false"/>
+      <ParameterDeclaration name="steering_value" parameterType="double" value="0.1"/>
+      <ParameterDeclaration name="steering_rate" parameterType="double" value="0.05"/>
+      <ParameterDeclaration name="throttle_rate" parameterType="double" value="0.5"/>
+      <ParameterDeclaration name="brake_rate" parameterType="double" value="0.5"/>
    </ParameterDeclarations>
    <CatalogLocations>
       <VehicleCatalog>
@@ -72,10 +76,10 @@
                         <PrivateAction>
                            <ControllerAction>
                               <OverrideControllerValueAction>
-                                 <SteeringWheel active="$steering_active" value="0.1"/>
-                                 <Throttle active="$throttle_active" value="0.5"/>
+                                 <SteeringWheel active="$steering_active" value="$steering_value" maxRate="$steering_rate" maxTorque="0"/>
+                                 <Throttle active="$throttle_active" value="0.3" maxRate="$throttle_rate"/>
                                  <Brake active="$brake_active">
-                                    <BrakePercent value="0.5"/>
+                                    <BrakePercent value="0.3" maxRate="$brake_rate"/>
                                  </Brake>
                               </OverrideControllerValueAction>
                            </ControllerAction>
