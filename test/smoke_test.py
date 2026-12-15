@@ -395,6 +395,26 @@ class TestSuite(unittest.TestCase):
         self.assertTrue(re.search('^13.000, 1, Ego_ghost, 11.305, 359.873, -0.645, 1.549, 0.002, 0.000, 6.000, -0.000, 0.420', csv, re.MULTILINE))
         self.assertTrue(re.search('^13.500, 0, Ego, 11.002, 345.614, -0.617, 1.551, 0.002, 0.000, 10.000, -0.000, 0.133', csv, re.MULTILINE))
 
+    def test_follow_ghost_override_demo(self):
+        log, _, _, _ = run_scenario(
+            os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/follow_ghost_override_demo.xosc'),
+            COMMON_ESMINI_ARGS)
+
+        for action in ('BrakeAction', 'AccelerateAction', 'SteerAction', 'ReleaseAction'):
+            self.assertIn(action + ' runningState -> endTransition -> completeState', log)
+        self.assertIn('Ghost restart done', log)
+        self.assertRegex(log, r'(?m)^\[17\.000\].* Quit: true$')
+
+        csv_lines = generate_csv().splitlines()
+        self.assertIn('1.500, 0, Ego, 25.833, -11.500, 0.000, 0.000, 0.000, 0.000, 13.889, 0.000, 0.660', csv_lines)
+        self.assertIn('4.500, 0, Ego, 48.658, -11.500, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 5.356', csv_lines)
+        self.assertIn('6.000, 0, Ego, 49.538, -11.500, 0.000, 0.000, 0.000, 0.000, 2.200, 0.000, 2.216', csv_lines)
+        self.assertIn('8.500, 0, Ego, 73.227, -11.401, 0.000, 0.036, 0.000, 0.000, 15.300, 0.040, 4.529', csv_lines)
+        self.assertIn('9.500, 0, Ego, 86.829, -9.606, 0.000, 0.260, 0.000, 0.000, 11.400, 0.120, 5.002', csv_lines)
+        self.assertIn('10.000, 0, Ego, 91.362, -8.040, 0.000, 0.395, 0.000, 0.000, 8.400, 0.150, 5.292', csv_lines)
+        self.assertIn('10.500, 0, Ego, 95.449, -7.121, 0.000, 0.119, 0.000, 0.000, 8.400, -0.149, 4.726', csv_lines)
+        self.assertIn('16.500, 0, Ego, 145.814, -8.044, 0.000, 0.001, 0.000, 0.000, 8.400, -0.001, 4.213', csv_lines)
+
     def test_heading_trig(self):
         log, _, _, _ = run_scenario(os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/traj-heading-trig.xosc'), COMMON_ESMINI_ARGS)
 

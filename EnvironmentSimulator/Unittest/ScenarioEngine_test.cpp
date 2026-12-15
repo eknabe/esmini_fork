@@ -2396,7 +2396,7 @@ class FollowGhostOverrideTest : public ::testing::TestWithParam<const char*>
 TEST_P(FollowGhostOverrideTest, IndependentDomainsAndRelease)
 {
     pugi::xml_document doc;
-    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
+    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
     auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
     parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
     for (const char* rate : {"steering_rate", "throttle_rate", "brake_rate"})
@@ -2488,7 +2488,7 @@ TEST_P(FollowGhostOverrideTest, InactiveDomains)
     {
         SCOPED_TRACE(lateral_active);
         pugi::xml_document doc;
-        ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
+        ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
         auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
         parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
         parameters.find_child_by_attribute("name", "steering_rate").attribute("value").set_value(-1.0);
@@ -2537,7 +2537,7 @@ TEST_P(FollowGhostOverrideTest, InactiveDomains)
 TEST_P(FollowGhostOverrideTest, SteeringRate)
 {
     pugi::xml_document doc;
-    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
+    ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
     auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
     parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
     parameters.find_child_by_attribute("name", "steering_value").attribute("value").set_value(0.03);
@@ -2588,7 +2588,7 @@ TEST_P(FollowGhostOverrideTest, PedalRates)
     {
         SCOPED_TRACE(type);
         pugi::xml_document doc;
-        ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override.xosc"));
+        ASSERT_TRUE(doc.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
         auto parameters = doc.child("OpenSCENARIO").child("ParameterDeclarations");
         parameters.find_child_by_attribute("name", "follow_mode").attribute("value").set_value(GetParam());
         parameters.find_child_by_attribute("name", "steering_active").attribute("value").set_value(false);
