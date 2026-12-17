@@ -13,6 +13,9 @@
 #include "Storyboard.hpp"
 #include "CommonMini.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace scenarioengine;
 
 StoryBoardElement* StoryBoardElement::FindChildByName(std::string name)
@@ -124,6 +127,189 @@ void StoryBoard::Step(double simTime, double dt)
     }
 
     StoryBoardElement::Step(simTime, dt);
+}
+
+void Maneuver::ConfigureTimeTriggerOptimization()
+{
+    ordered_time_triggers_ = !event_.empty();
+    double previous_time   = std::numeric_limits<double>::lowest();
+    double previous_bound  = std::numeric_limits<double>::lowest();
+    for (auto event : event_)
+    {
+        Trigger* trigger = event->start_trigger_;
+        if (!trigger || event->stop_trigger_ || trigger->conditionGroup_.size() != 1 || trigger->conditionGroup_[0]->condition_.size() != 1)
+        {
+            ordered_time_triggers_ = false;
+            break;
+        }
+
+        OSCCondition* condition = trigger->conditionGroup_[0]->condition_[0];
+        if (condition->base_type_ != OSCCondition::ConditionType::BY_VALUE ||
+            static_cast<TrigByValue*>(condition)->type_ != TrigByValue::Type::SIMULATION_TIME || condition->delay_ != 0.0 ||
+            condition->edge_ != OSCCondition::ConditionEdge::NONE)
+        {
+            ordered_time_triggers_ = false;
+            break;
+        }
+
+        auto time_condition = static_cast<TrigBySimulationTime*>(condition);
+        // Mixed > and >= rules must also preserve order within the comparison tolerance.
+        double bound = time_condition->value_ + (time_condition->rule_ == Rule::GREATER_THAN ? SMALL_NUMBER : -SMALL_NUMBER);
+        if ((time_condition->rule_ != Rule::GREATER_THAN && time_condition->rule_ != Rule::GREATER_OR_EQUAL) ||
+            !std::isfinite(time_condition->value_) || time_condition->value_ <= previous_time || bound <= previous_bound)
+        {
+            ordered_time_triggers_ = false;
+            break;
+        }
+        previous_time  = time_condition->value_;
+        previous_bound = bound;
+    }
+
+    active_events_.clear();
+    if (ordered_time_triggers_)
+    {
+        for (size_t i = 0; i < event_.size(); i++)
+        {
+            event_[i]->maneuver_index_ = i;
+            if (std::any_of(event_[i]->action_.begin(),
+                            event_[i]->action_.end(),
+                            [](OSCAction* action) { return action->GetCurrentState() == State::RUNNING; }))
+            {
+                active_events_.insert(i);
+            }
+        }
+        LOG_INFO("Maneuver {} (with {} events) qualified for time trigger optimization", GetName(), event_.size());
+    }
+
+    ResetTimeTriggerIndex();
+}
+
+void Maneuver::ResetTimeTriggerIndex()
+{
+    next_event_ = 0;
+}
+
+void Maneuver::Reset(State state)
+{
+    ResetTimeTriggerIndex();
+    active_events_.clear();
+    last_trigger_time_   = std::numeric_limits<double>::lowest();
+    resume_trigger_time_ = std::numeric_limits<double>::lowest();
+    StoryBoardElement::Reset(state);
+}
+
+void Maneuver::RegisterActiveEvent(Event* event)
+{
+    if (ordered_time_triggers_)
+    {
+        active_events_.insert(event->maneuver_index_);
+    }
+}
+
+void Maneuver::UnregisterActiveEvent(Event* event)
+{
+    if (ordered_time_triggers_)
+    {
+        active_events_.erase(event->maneuver_index_);
+    }
+}
+
+void Maneuver::Step(double simTime, double dt)
+{
+    if (!ordered_time_triggers_)
+    {
+        StoryBoardElement::Step(simTime, dt);
+        return;
+    }
+
+    if (GetCurrentState() == State::RUNNING)
+    {
+        auto it = active_events_.begin();
+        while (it != active_events_.end())
+        {
+            size_t index = *it;
+            Event* event = event_[index];
+            if (std::any_of(event->action_.begin(),
+                            event->action_.end(),
+                            [](OSCAction* action) { return action->GetCurrentState() == State::RUNNING; }))
+            {
+                event->Step(simTime, dt);
+            }
+            else
+            {
+                active_events_.erase(index);
+            }
+            // Stepping an action can reset or restart the maneuver and change the set.
+            it = active_events_.upper_bound(index);
+        }
+    }
+}
+
+void Maneuver::EvalTriggers(double simTime)
+{
+    if (!ordered_time_triggers_ || GetCurrentState() != State::RUNNING || start_trigger_ || stop_trigger_)
+    {
+        StoryBoardElement::EvalTriggers(simTime);
+        return;
+    }
+
+    if (simTime < last_trigger_time_)
+    {
+        ResetTimeTriggerIndex();
+        for (auto event : event_)
+        {
+            auto condition = static_cast<TrigBySimulationTime*>(event->start_trigger_->conditionGroup_[0]->condition_[0]);
+            if (event->GetCurrentState() == State::RUNNING && !condition->CheckCondition(simTime))
+            {
+                // Rewinding can leave running events beyond the first future standby event.
+                resume_trigger_time_ = std::max(resume_trigger_time_, last_trigger_time_);
+                break;
+            }
+        }
+        last_trigger_time_ = simTime;
+        // Record false values after rewind, including conditions whose earlier starts were rejected.
+        StoryBoardElement::EvalTriggers(simTime);
+        return;
+    }
+    last_trigger_time_ = simTime;
+    if (simTime < resume_trigger_time_)
+    {
+        StoryBoardElement::EvalTriggers(simTime);
+        return;
+    }
+
+    while (next_event_ < event_.size() && event_[next_event_]->GetCurrentState() == State::COMPLETE)
+    {
+        next_event_++;
+    }
+    for (size_t i = next_event_; i < event_.size(); i++)
+    {
+        Event* event = event_[i];
+        if (event->GetCurrentState() == State::STANDBY)
+        {
+            auto condition = static_cast<TrigBySimulationTime*>(event->start_trigger_->conditionGroup_[0]->condition_[0]);
+            if (!condition->CheckCondition(simTime))
+            {
+                break;
+            }
+        }
+        event->EvalTriggers(simTime);
+    }
+}
+
+void Event::Reset(State state)
+{
+    if (parent_)
+    {
+        auto maneuver = static_cast<Maneuver*>(parent_);
+        maneuver->ResetTimeTriggerIndex();
+        maneuver->UnregisterActiveEvent(this);
+    }
+    StoryBoardElement::Reset(state);
+    if (parent_ && state == State::RUNNING && !action_.empty())
+    {
+        static_cast<Maneuver*>(parent_)->RegisterActiveEvent(this);
+    }
 }
 
 void Event::Start(double simTime)
@@ -314,6 +500,11 @@ void Event::Start(double simTime)
                 adjustedTime = simTime - pa->object_->GetHeadstartTime();
             }
         }
+    }
+
+    if (parent_ && std::any_of(action_.begin(), action_.end(), [](OSCAction* action) { return action->GetCurrentState() == State::RUNNING; }))
+    {
+        static_cast<Maneuver*>(parent_)->RegisterActiveEvent(this);
     }
 }
 

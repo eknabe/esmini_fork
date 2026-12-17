@@ -4752,6 +4752,414 @@ TEST(ConditionTest, TestConditionDelayScenario)
     delete se;
 }
 
+class TimeTriggerManeuverTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(doc_.load_file("../../../EnvironmentSimulator/Unittest/xosc/time_trigger_maneuvers.xosc"));
+        group_ = doc_.child("OpenSCENARIO").child("Storyboard").child("Story").child("Act").child("ManeuverGroup");
+    }
+
+    Event* FindEvent(ScenarioEngine& engine, const char* name)
+    {
+        return static_cast<Event*>(engine.storyBoard.FindChildByTypeAndName(StoryBoardElement::ElementType::EVENT, name).at(0));
+    }
+
+    OSCCondition* Condition(Event* event)
+    {
+        return event->start_trigger_->conditionGroup_[0]->condition_[0];
+    }
+
+    void SetSpeedAction(pugi::xml_node event)
+    {
+        auto action = event.child("Action").child("PrivateAction");
+        while (action.first_child())
+        {
+            action.remove_child(action.first_child());
+        }
+        const char* xml = R"(
+            <LongitudinalAction><SpeedAction>
+                <SpeedActionDynamics dynamicsShape="linear" value="0.5" dynamicsDimension="time"/>
+                <SpeedActionTarget><AbsoluteTargetSpeed value="1"/></SpeedActionTarget>
+            </SpeedAction></LongitudinalAction>)";
+        ASSERT_TRUE(action.append_buffer(xml, strlen(xml)));
+    }
+
+    pugi::xml_document doc_;
+    pugi::xml_node     group_;
+};
+
+TEST(TimeTriggerManeuverStepTest, StepsOnlyActiveEventsInXmlOrder)
+{
+    class CountingAction : public OSCAction
+    {
+    public:
+        CountingAction(Event* parent, int index, std::vector<int>& steps) : OSCAction(ActionType::VARIABLE_SET, parent), index_(index), steps_(steps)
+        {
+        }
+
+        void Step(double, double) override
+        {
+            steps_.push_back(index_);
+        }
+
+    private:
+        int               index_;
+        std::vector<int>& steps_;
+    };
+
+    class CountingEvent : public Event
+    {
+    public:
+        CountingEvent(Maneuver* parent) : Event(parent)
+        {
+        }
+
+        void Step(double simTime, double dt) override
+        {
+            step_count_++;
+            Event::Step(simTime, dt);
+        }
+
+        int step_count_ = 0;
+    };
+
+    std::vector<int> steps;
+    Maneuver         maneuver(nullptr);
+    for (int i = 0; i < 3; i++)
+    {
+        auto event                 = new CountingEvent(&maneuver);
+        event->priority_           = Event::Priority::PARALLEL;
+        event->max_num_executions_ = 1;
+        event->action_.push_back(new CountingAction(event, i, steps));
+        auto condition    = new TrigBySimulationTime;
+        condition->value_ = i == 2 ? 1.0 : 0.1 + 0.2 * i;
+        condition->rule_  = Rule::GREATER_OR_EQUAL;
+        auto group        = new ConditionGroup;
+        group->condition_.push_back(condition);
+        event->start_trigger_ = new Trigger(false);
+        event->start_trigger_->conditionGroup_.push_back(group);
+        maneuver.event_.push_back(event);
+    }
+
+    maneuver.ConfigureTimeTriggerOptimization();
+    maneuver.Start(0.0);
+    maneuver.Step(0.0, 0.1);
+    EXPECT_TRUE(steps.empty());
+    EXPECT_EQ(static_cast<CountingEvent*>(maneuver.event_[2])->step_count_, 0);
+
+    maneuver.EvalTriggers(0.35);
+    EXPECT_TRUE(steps.empty());
+    maneuver.Step(0.45, 0.1);
+    EXPECT_EQ(steps, (std::vector<int>{0, 1}));
+
+    maneuver.event_[0]->action_[0]->End();
+    steps.clear();
+    maneuver.Step(0.55, 0.1);
+    EXPECT_EQ(steps, (std::vector<int>{1}));
+    EXPECT_EQ(static_cast<CountingEvent*>(maneuver.event_[0])->step_count_, 1);
+    EXPECT_EQ(static_cast<CountingEvent*>(maneuver.event_[2])->step_count_, 0);
+
+    maneuver.event_[0]->Reset(StoryBoardElement::State::STANDBY);
+    maneuver.event_[0]->num_executions_ = 0;
+    maneuver.EvalTriggers(0.55);
+    steps.clear();
+    maneuver.Step(0.65, 0.1);
+    EXPECT_EQ(steps, (std::vector<int>{0, 1}));
+
+    maneuver.EvalTriggers(0.0);
+    steps.clear();
+    maneuver.Step(0.1, 0.1);
+    EXPECT_EQ(steps, (std::vector<int>{0, 1}));
+
+    maneuver.event_[0]->start_trigger_->conditionGroup_[0]->condition_[0]->edge_ = OSCCondition::ConditionEdge::RISING;
+    maneuver.ConfigureTimeTriggerOptimization();
+    maneuver.Step(0.2, 0.1);
+    EXPECT_EQ(static_cast<CountingEvent*>(maneuver.event_[2])->step_count_, 1);
+
+    maneuver.event_[0]->start_trigger_->conditionGroup_[0]->condition_[0]->edge_ = OSCCondition::ConditionEdge::NONE;
+    maneuver.ConfigureTimeTriggerOptimization();
+    maneuver.Reset(StoryBoardElement::State::RUNNING);
+    steps.clear();
+    maneuver.Step(0.3, 0.1);
+    EXPECT_EQ(steps, (std::vector<int>{0, 1, 2}));
+}
+
+TEST_F(TimeTriggerManeuverTest, IndependentManeuversAndTimeJumps)
+{
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    auto steering1 = FindEvent(engine, "Steering1");
+    auto steering2 = FindEvent(engine, "Steering2");
+    auto throttle1 = FindEvent(engine, "Throttle1");
+    auto throttle2 = FindEvent(engine, "Throttle2");
+    for (auto event : {steering1, steering2, throttle1, throttle2})
+    {
+        EXPECT_EQ(Condition(event)->history_.GetNumberOfEntries(), 0);
+    }
+
+    scenario_step(&engine, 0.15);
+    EXPECT_EQ(steering1->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_EQ(throttle1->GetCurrentState(), StoryBoardElement::State::STANDBY);
+    EXPECT_EQ(Condition(steering2)->history_.GetNumberOfEntries(), 0);
+    EXPECT_EQ(Condition(throttle2)->history_.GetNumberOfEntries(), 0);
+    EXPECT_DOUBLE_EQ(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].value, 0.1);
+
+    scenario_step(&engine, 0.15);
+    EXPECT_EQ(steering2->GetCurrentState(), StoryBoardElement::State::STANDBY);
+    EXPECT_EQ(throttle1->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    scenario_step(&engine, 0.15);
+    EXPECT_EQ(steering2->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_EQ(throttle2->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_DOUBLE_EQ(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].value, 0.3);
+    EXPECT_DOUBLE_EQ(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_THROTTLE].value, 0.4);
+}
+
+TEST_F(TimeTriggerManeuverTest, UnsupportedManeuversUseNormalEvaluation)
+{
+    for (const char* variation : {"equal", "decreasing", "rising", "delay", "less", "groups", "conditions", "tolerance"})
+    {
+        SCOPED_TRACE(variation);
+        pugi::xml_document doc;
+        doc.reset(doc_);
+        auto maneuver  = doc.child("OpenSCENARIO").child("Storyboard").child("Story").child("Act").child("ManeuverGroup").child("Maneuver");
+        auto group     = maneuver.child("Event").child("StartTrigger").child("ConditionGroup");
+        auto condition = group.child("Condition");
+        auto time      = condition.child("ByValueCondition").child("SimulationTimeCondition");
+        if (!strcmp(variation, "equal") || !strcmp(variation, "decreasing"))
+        {
+            time.attribute("value").set_value(!strcmp(variation, "equal") ? 0.3 : 0.5);
+        }
+        else if (!strcmp(variation, "rising"))
+        {
+            condition.attribute("conditionEdge").set_value("rising");
+        }
+        else if (!strcmp(variation, "delay"))
+        {
+            condition.attribute("delay").set_value(0.1);
+        }
+        else if (!strcmp(variation, "less"))
+        {
+            time.attribute("rule").set_value("lessThan");
+        }
+        else if (!strcmp(variation, "groups"))
+        {
+            group.parent().append_copy(group);
+        }
+        else if (!strcmp(variation, "conditions"))
+        {
+            group.append_copy(condition);
+        }
+        else
+        {
+            time.attribute("value").set_value(0.3 - SMALL_NUMBER);
+            time.attribute("rule").set_value("greaterThan");
+            maneuver.child("Event")
+                .next_sibling("Event")
+                .child("StartTrigger")
+                .child("ConditionGroup")
+                .child("Condition")
+                .child("ByValueCondition")
+                .child("SimulationTimeCondition")
+                .attribute("rule")
+                .set_value("greaterOrEqual");
+        }
+        ScenarioEngine engine(doc);
+        scenario_step(&engine, 0.0);
+        EXPECT_GT(Condition(FindEvent(engine, "Steering2"))->history_.GetNumberOfEntries(), 0);
+        EXPECT_EQ(Condition(FindEvent(engine, "Throttle1"))->history_.GetNumberOfEntries(), 0);
+    }
+}
+
+TEST_F(TimeTriggerManeuverTest, ResetAndRepeatedExecutionKeepEarlierEvents)
+{
+    group_.child("Maneuver").child("Event").attribute("maximumExecutionCount").set_value(2);
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    scenario_step(&engine, 0.15);
+    auto event = FindEvent(engine, "Steering1");
+    EXPECT_EQ(event->GetCurrentState(), StoryBoardElement::State::STANDBY);
+    scenario_step(&engine, 0.0);
+    EXPECT_EQ(event->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_EQ(event->num_executions_, 2);
+    scenario_step(&engine, 0.1);
+
+    event->Reset(StoryBoardElement::State::STANDBY);
+    event->num_executions_                                                                 = 0;
+    engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].value = -1.0;
+    scenario_step(&engine, 0.0);
+    EXPECT_EQ(event->num_executions_, 1);
+    EXPECT_DOUBLE_EQ(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].value, 0.1);
+}
+
+TEST_F(TimeTriggerManeuverTest, RejectedStartsAreRetriedWhileActionsKeepStepping)
+{
+    group_.remove_child(group_.child("Maneuver").next_sibling("Maneuver"));
+    auto maneuver = group_.child("Maneuver");
+    SetSpeedAction(maneuver.child("Event"));
+    maneuver.child("Event").next_sibling("Event").attribute("priority").set_value("skip");
+
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    scenario_step(&engine, 0.15);
+    scenario_step(&engine, 0.2);
+    EXPECT_EQ(FindEvent(engine, "Steering1")->GetCurrentState(), StoryBoardElement::State::RUNNING);
+    EXPECT_EQ(FindEvent(engine, "Steering2")->GetCurrentState(), StoryBoardElement::State::STANDBY);
+    EXPECT_TRUE(Condition(FindEvent(engine, "Steering2"))->GetValue());
+    engine.SetSimulationTime(0.0);
+    scenario_step(&engine, 0.0);
+    EXPECT_FALSE(Condition(FindEvent(engine, "Steering2"))->GetValue());
+    scenario_step(&engine, 0.75);
+    EXPECT_EQ(FindEvent(engine, "Steering2")->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+    EXPECT_DOUBLE_EQ(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].value, 0.3);
+}
+
+TEST_F(TimeTriggerManeuverTest, RewindResetsCursorWithoutReplayingCompletedEvents)
+{
+    auto maneuver = group_.child("Maneuver");
+    auto future   = maneuver.append_copy(maneuver.child("Event").next_sibling("Event"));
+    future.attribute("name").set_value("Future");
+    future.child("Action").attribute("name").set_value("FutureAction");
+    auto condition = future.child("StartTrigger").child("ConditionGroup").child("Condition");
+    condition.attribute("name").set_value("FutureTime");
+    condition.child("ByValueCondition").child("SimulationTimeCondition").attribute("value").set_value(2.0);
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    scenario_step(&engine, 0.35);
+    scenario_step(&engine, 0.0);
+    auto steering1 = FindEvent(engine, "Steering1");
+    auto steering2 = FindEvent(engine, "Steering2");
+    steering2->Reset(StoryBoardElement::State::STANDBY);
+    steering2->num_executions_ = 0;
+    engine.SetSimulationTime(-3.0);
+    scenario_step(&engine, 0.0);
+    EXPECT_EQ(steering1->num_executions_, 1);
+    EXPECT_EQ(steering2->GetCurrentState(), StoryBoardElement::State::STANDBY);
+    engine.SetSimulationTime(0.35);
+    scenario_step(&engine, 0.0);
+    EXPECT_EQ(steering1->num_executions_, 1);
+    EXPECT_EQ(steering2->num_executions_, 1);
+    EXPECT_EQ(steering2->GetCurrentState(), StoryBoardElement::State::COMPLETE);
+}
+
+TEST_F(TimeTriggerManeuverTest, GhostHeadstartAndOverrideReleaseRestart)
+{
+    ASSERT_TRUE(doc_.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
+    auto root = doc_.child("OpenSCENARIO");
+    root.child("Entities")
+        .child("ScenarioObject")
+        .child("ObjectController")
+        .child("CatalogReference")
+        .child("ParameterAssignments")
+        .child("ParameterAssignment")
+        .attribute("value")
+        .set_value(3.0);
+    auto maneuver = root.child("Storyboard").child("Story").child("Act").child("ManeuverGroup").child("Maneuver");
+    maneuver.child("Event")
+        .child("StartTrigger")
+        .child("ConditionGroup")
+        .child("Condition")
+        .child("ByValueCondition")
+        .child("SimulationTimeCondition")
+        .attribute("value")
+        .set_value(8.0);
+    maneuver.child("Event")
+        .next_sibling("Event")
+        .child("StartTrigger")
+        .child("ConditionGroup")
+        .child("Condition")
+        .child("ByValueCondition")
+        .child("SimulationTimeCondition")
+        .attribute("value")
+        .set_value(10.2);
+    root.child("Storyboard")
+        .child("StopTrigger")
+        .child("ConditionGroup")
+        .child("Condition")
+        .child("ByValueCondition")
+        .child("SimulationTimeCondition")
+        .attribute("value")
+        .set_value(14.0);
+
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    EXPECT_NEAR(engine.getSimulationTime(), -3.0, SMALL_NUMBER);
+    EXPECT_EQ(Condition(FindEvent(engine, "ReleaseEvent"))->history_.GetNumberOfEntries(), 0);
+    for (int steps = 0; engine.getSimulationTime() < 10.2 - SMALL_NUMBER && steps < 200; steps++)
+    {
+        scenario_step(&engine, 0.1);
+    }
+    ASSERT_NEAR(engine.getSimulationTime(), 10.2, SMALL_NUMBER);
+    ASSERT_EQ(SE_Env::Inst().GetGhostMode(), GhostMode::RESTART);
+    scenario_step(&engine, 0.0);
+    EXPECT_NEAR(engine.getSimulationTime(), 7.2, SMALL_NUMBER);
+    EXPECT_NEAR(engine.GetTrueTime(), 10.2, SMALL_NUMBER);
+    for (int steps = 0; SE_Env::Inst().GetGhostMode() != GhostMode::NORMAL && steps < 50; steps++)
+    {
+        scenario_step(&engine, 0.1);
+    }
+    EXPECT_EQ(SE_Env::Inst().GetGhostMode(), GhostMode::NORMAL);
+    EXPECT_EQ(FindEvent(engine, "OverrideEvent")->num_executions_, 1);
+    EXPECT_EQ(FindEvent(engine, "ReleaseEvent")->num_executions_, 1);
+    EXPECT_FALSE(engine.entities_.object_[0]->overrideActionList[Object::OVERRIDE_STEERING_WHEEL].active);
+}
+
+TEST_F(TimeTriggerManeuverTest, GhostThresholdReorderingDisablesOptimization)
+{
+    ASSERT_TRUE(doc_.load_file("../../../EnvironmentSimulator/Unittest/xosc/follow_ghost_override_test.xosc"));
+    auto root = doc_.child("OpenSCENARIO");
+    root.child("Entities")
+        .child("ScenarioObject")
+        .child("ObjectController")
+        .child("CatalogReference")
+        .child("ParameterAssignments")
+        .child("ParameterAssignment")
+        .attribute("value")
+        .set_value(3.0);
+    auto maneuver = root.child("Storyboard").child("Story").child("Act").child("ManeuverGroup").child("Maneuver");
+    SetSpeedAction(maneuver.child("Event").next_sibling("Event"));
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    auto first  = FindEvent(engine, "OverrideEvent");
+    auto second = FindEvent(engine, "ReleaseEvent");
+    EXPECT_DOUBLE_EQ(static_cast<TrigBySimulationTime*>(Condition(first))->value_, 2.0);
+    EXPECT_DOUBLE_EQ(static_cast<TrigBySimulationTime*>(Condition(second))->value_, 1.0);
+    EXPECT_GT(Condition(first)->history_.GetNumberOfEntries(), 0);
+    EXPECT_GT(Condition(second)->history_.GetNumberOfEntries(), 0);
+}
+
+TEST_F(TimeTriggerManeuverTest, RewindKeepsEvaluatingFutureRunningEvents)
+{
+    group_.remove_child(group_.child("Maneuver").next_sibling("Maneuver"));
+    SetSpeedAction(group_.child("Maneuver").child("Event").next_sibling("Event"));
+    ScenarioEngine engine(doc_);
+    scenario_step(&engine, 0.0);
+    scenario_step(&engine, 0.35);
+    auto first  = FindEvent(engine, "Steering1");
+    auto second = FindEvent(engine, "Steering2");
+    ASSERT_EQ(second->GetCurrentState(), StoryBoardElement::State::RUNNING);
+    first->Reset(StoryBoardElement::State::STANDBY);
+
+    auto condition    = new TrigBySimulationTime;
+    condition->name_  = "RunningActionStop";
+    condition->value_ = 100.0;
+    condition->rule_  = Rule::GREATER_OR_EQUAL;
+    auto group        = new ConditionGroup;
+    group->condition_.push_back(condition);
+    auto trigger = new Trigger(false);
+    trigger->conditionGroup_.push_back(group);
+    second->action_[0]->stop_trigger_ = trigger;
+
+    engine.SetSimulationTime(0.0);
+    scenario_step(&engine, 0.0);
+    EXPECT_GT(condition->history_.GetNumberOfEntries(), 0);
+    condition->Reset();
+    engine.SetSimulationTime(0.05);
+    scenario_step(&engine, 0.0);
+    EXPECT_GT(condition->history_.GetNumberOfEntries(), 0);
+}
+
 TEST(ActionTest, TestRelativeLaneChangeAction)
 {
     double dt = 0.1;

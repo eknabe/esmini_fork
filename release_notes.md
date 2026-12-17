@@ -2,6 +2,7 @@
 
 ### Upcoming
 
+- Reduce trigger evaluation and Event traversal for Maneuvers containing only strictly increasing, single SimulationTimeCondition Event triggers (zero delay, edge none, greaterThan/greaterOrEqual). Each Maneuver uses an independent cursor, reset on Event/Maneuver resets and simulation-time rewind, including ghost restarts; running actions retain their XML stepping order.
 - Visualize steering, throttle and BrakePercent overrides in the FollowGhost controller.
   - Overrides replace trail following only in the corresponding active control domain.
   - Steering uses the simple vehicle model's road wheel angle directly; throttle/brake scale its acceleration/deceleration, without reversing.

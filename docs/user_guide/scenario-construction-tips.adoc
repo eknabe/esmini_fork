@@ -67,9 +67,17 @@ https://publications.pages.asam.net/standards/ASAM_OpenDRIVE/ASAM_OpenDRIVE_Spec
 
 - Make sure the reference point for vehicles is mid rear axle, projected on ground, as defined https://publications.pages.asam.net/standards/ASAM_OpenSCENARIO/ASAM_OpenSCENARIO_XML/latest/06_general_concepts/06_03_coordinate_systems.html#_vehicle_coordinate_system_xv_yv_zv[here] by the standard.
 
-We also get questions what are the most important actions and conditions. It's hard to rank, but here follows a few ones we found useful.
+==== Large time-series scenarios
+
+When sampled data cannot be represented by a trajectory or speed profile, it can be expressed as a sequence of Events, for example one OverrideControllerValueAction per sample. esmini automatically reduces trigger evaluation for each Maneuver whose Events all have exactly one StartTrigger condition group containing one SimulationTimeCondition, with `conditionEdge="none"`, `delay="0"` and rule `greaterThan` or `greaterOrEqual`. The time values must be strictly increasing in XML order; Events are never sorted. Extremely close values whose comparison tolerances overlap in reverse order use normal evaluation.
+
+Each qualifying Maneuver has an independent cursor past its completed Event prefix. Trigger evaluation stops at the first future standby Event, while due Events retain XML order and unfinished or priority-rejected Events remain eligible. Only Events with running actions are stepped, in XML order. Other Maneuvers use normal traversal.
+
+Eligibility is checked again after ghost headstart adjustments. Event/Maneuver resets and backward simulation-time changes, including ghost restarts, reset the cursor; only existing storyboard/ghost logic resets Event states. This optimization reduces trigger checks and Event traversal, not XML loading or action-conflict processing.
 
 ==== Actions
+We also get questions what are the most important actions and conditions. It's hard to rank, but here follows a few ones we found useful.
+
 - https://publications.pages.asam.net/standards/ASAM_OpenSCENARIO/ASAM_OpenSCENARIO_XML/latest/generated/content/TeleportAction.html[TeleportAction] (most often used to establish entity initial position)
 - All basic https://publications.pages.asam.net/standards/ASAM_OpenSCENARIO/ASAM_OpenSCENARIO_XML/latest/generated/content/LongitudinalAction.html[longitudinal] and https://publications.pages.asam.net/standards/ASAM_OpenSCENARIO/ASAM_OpenSCENARIO_XML/latest/generated/content/LateralAction.html[lateral] actions
 - https://publications.pages.asam.net/standards/ASAM_OpenSCENARIO/ASAM_OpenSCENARIO_XML/latest/generated/content/AssignRouteAction.html[AssignRouteAction] (to ensure expected and deterministic choices in junctions)

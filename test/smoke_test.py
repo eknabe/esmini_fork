@@ -23,6 +23,17 @@ class TestSuite(unittest.TestCase):
         )
         return result.stdout.find("CMAKE_BUILD_TYPE:STRING=" + build_type) != -1
 
+    def test_time_trigger_maneuvers(self):
+        log, _, _, _ = run_scenario(
+            os.path.join(ESMINI_PATH, 'EnvironmentSimulator/Unittest/xosc/time_trigger_maneuvers.xosc'),
+            COMMON_ESMINI_ARGS)
+        starts = re.findall(
+            r'^.(\d+\.\d+).* (Steering[12]|Throttle[12]) standbyState -> startTransition -> runningState',
+            log, re.MULTILINE)
+        self.assertEqual(starts, [
+            ('0.100', 'Steering1'), ('0.200', 'Throttle1'),
+            ('0.400', 'Steering2'), ('0.400', 'Throttle2')])
+
     def test_cut_in(self):
         log, _, _, _ = run_scenario(os.path.join(ESMINI_PATH, 'resources/xosc/cut-in.xosc'), COMMON_ESMINI_ARGS + '--log_level debug')
 

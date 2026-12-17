@@ -994,6 +994,10 @@ int scenarioengine::ScenarioEngine::InjectGhostRestart(Object* ghost, Event* eve
 
     CreateGhostTeleport(ghost->ghost_Ego_, ghost, event);
     event->action_[0]->Start(getSimulationTime());
+    if (event->action_[0]->GetCurrentState() == StoryBoardElement::State::RUNNING)
+    {
+        static_cast<Maneuver*>(event->parent_)->RegisterActiveEvent(event);
+    }
 
     // align ghost to lane driving direction
     ghost->pos_.SetInertiaPos(ghost->pos_.GetX(), ghost->pos_.GetY(), ghost->pos_.GetHRoadInDrivingDirection(), false);
@@ -1119,6 +1123,7 @@ void ScenarioEngine::SetupGhost(Object* object)
                             ReplaceObjectInTrigger(event->start_trigger_, object, ghost, -ghost->GetHeadstartTime(), event);
                         }
                     }
+                    maneuver->ConfigureTimeTriggerOptimization();
                 }
             }
             if (ghostIsActorInAct)

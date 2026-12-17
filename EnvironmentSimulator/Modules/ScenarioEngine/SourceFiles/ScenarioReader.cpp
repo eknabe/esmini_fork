@@ -5536,6 +5536,7 @@ void ScenarioReader::parseOSCManeuver(Maneuver *maneuver, pugi::xml_node maneuve
             maneuver->event_.push_back(event);
         }
     }
+    maneuver->ConfigureTimeTriggerOptimization();
 }
 
 int ScenarioReader::parseStoryBoard(StoryBoard &storyBoard)

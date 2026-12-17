@@ -21,6 +21,8 @@
 #include "OSCCondition.hpp"
 
 #include <iostream>
+#include <limits>
+#include <set>
 #include <string>
 #include <vector>
 #include <OSCPrivateAction.hpp>
@@ -92,10 +94,16 @@ namespace scenarioengine
 
         void Step(double simTime, double dt) override;
 
+        void Reset(State state = State::INIT) override;
+
         std::vector<StoryBoardElement*>* GetChildren() override
         {
             return reinterpret_cast<std::vector<StoryBoardElement*>*>(&action_);
         }
+
+    private:
+        friend class Maneuver;
+        size_t maneuver_index_ = 0;
     };
 
     class Maneuver : public StoryBoardElement
@@ -124,6 +132,21 @@ namespace scenarioengine
         {
             LOG_INFO("\tname = {}", GetName());
         };
+
+        void ConfigureTimeTriggerOptimization();
+        void ResetTimeTriggerIndex();
+        void RegisterActiveEvent(Event* event);
+        void UnregisterActiveEvent(Event* event);
+        void Step(double simTime, double dt) override;
+        void EvalTriggers(double simTime) override;
+        void Reset(State state = State::INIT) override;
+
+    private:
+        bool             ordered_time_triggers_ = false;
+        size_t           next_event_            = 0;
+        double           last_trigger_time_     = std::numeric_limits<double>::lowest();
+        double           resume_trigger_time_   = std::numeric_limits<double>::lowest();
+        std::set<size_t> active_events_;
     };
 
     class ManeuverGroup : public StoryBoardElement
